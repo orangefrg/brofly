@@ -1,5 +1,42 @@
 # Pine Bend · Graphics baselines
 
+## Stage 6
+
+### Wet takeoff and gear cycle
+
+**Both renderers met the 30 FPS target in both orders.** All four passes produced identical flight data. Each pass covered the full 30-second replay with the original N62PB on High, with training streamlines off. The production build ran in the Codex in-app browser on Mac at 1280 × 720 CSS pixels, 2× display scale and 2150 × 1209 rendered pixels. Warmup took 4.0–4.9 s outside the measured interval.
+
+| Export | Order | Renderer | Average FPS | Lowest 5 s FPS | p95 / p99 interval | Mean CPU submission | Hitches over 100 ms |
+|---|---:|---|---:|---:|---:|---:|---:|
+| [High](baselines/wet-takeoff-high-v6.json.gz) | 1 | WebGPU | 117.97 | 107.8 | 9.1 / 9.3 ms | 3.78 ms | 2 |
+| High | 2 | WebGL 2 | 90.00 | 78.8 | 16.8 / 17.5 ms | 4.36 ms | 0 |
+| [High reversed](baselines/wet-takeoff-high-reverse-v6.json.gz) | 1 | WebGL 2 | 88.13 | 78.4 | 16.8 / 17.4 ms | 4.23 ms | 0 |
+| High reversed | 2 | WebGPU | 119.08 | 114.4 | 9.2 / 9.4 ms | 3.61 ms | 0 |
+
+The first and third measured WebGPU frames took 265.7 and 258.0 ms. The cause is unresolved. Neither hitch recurred in the reverse run. These short desktop runs leave sustained performance and physical phones untested. Recompute the timings with `npm run report -- baselines/wet-takeoff-high*-v6.json.gz`.
+
+### Aircraft, rain and airflow
+
+Use the [inspection flights](README.md#inspect-the-aircraft-and-airflow) to reproduce these views. The three stall frames use Balanced at 1366 × 769. The other frames use High. Each JSON export includes the camera, controls, engine, wheel state and effects. Particle counts depend on the graphics preset and do not measure water volume.
+
+| View | Time | Renderer | Frame | State |
+|---|---:|---|---|---|
+| Rainy walkaround | 5.75 s | WebGPU | [PNG](baselines/stage6/walkaround.png) | [JSON](baselines/stage6/walkaround.json) |
+| Rainy walkaround | 5.75 s | WebGL 2 | [PNG](baselines/stage6/walkaround-gl.png) | [JSON](baselines/stage6/walkaround-gl.json) |
+| Stopped propeller | 31 s | WebGPU | [PNG](baselines/stage6/stopped.png) | [JSON](baselines/stage6/stopped.json) |
+| Takeoff roll | 15 s | WebGPU | [PNG](baselines/stage6/wet-takeoff.png) | [JSON](baselines/stage6/wet-takeoff.json) |
+| Gear retracting | 20 s | WebGPU | [PNG](baselines/stage6/gear.png) | [JSON](baselines/stage6/gear.json) |
+| Low pass with gear up | 8 s | WebGPU | [PNG](baselines/stage6/low-pass.png) | [JSON](baselines/stage6/low-pass.json) |
+| Dry stall | 6.75 s | WebGPU | [PNG](baselines/stage6/stall-dry.png) | [JSON](baselines/stage6/stall-dry.json) |
+| Humid stall | 6.75 s | WebGPU | [PNG](baselines/stage6/stall-humid.png) | [JSON](baselines/stage6/stall-humid.json) |
+| Dry stall with training streamlines | 6.75 s | WebGPU | [PNG](baselines/stage6/training.png) | [JSON](baselines/stage6/training.json) |
+
+Both walkaround frames show 1,533 RPM, 279 exhaust particles, 434 propeller spray particles and seven drips. By 31 s the propeller has stopped and the exhaust and spray have cleared. Eight drips remain. The [rig tests](tests/aircraft.test.ts) place all three parked tires within 1 mm of the pavement.
+
+At 15 s the rolling wheels throw 4,503 particles, the propeller 349 and the wings 798. All three sources have cleared by 20 s. During the gear-up pass, the wings still throw 838 particles with no wheel contact.
+
+At tick 810 all three stall frames have the same position, attitude and wing separation. The left tip is 92.06% separated and the right tip 0.13%. The humid run retains a trail on the right with 284 condensation particles across the aircraft. Both dry frames have zero. The training overlay marks attached flow in cyan and separated flow in amber.
+
 ## Stage 5
 
 ### River skim on both renderers
