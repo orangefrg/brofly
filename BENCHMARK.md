@@ -1,5 +1,52 @@
 # Pine Bend · Graphics baselines
 
+## Stage 5
+
+### River skim on both renderers
+
+**All eight passes met the 30 FPS target and produced identical flight data.** Each row covers a five-second production replay in the Codex in-app browser on Mac at 1280 × 720 CSS pixels and 2× display scale. Balanced drew 1366 × 769 pixels. High drew 2150 × 1209 and included nearby reflections. The presets differ in several other settings, so these runs measure the whole scene.
+
+| Preset and export | Order | Renderer | Average FPS | Lowest 5 s FPS | p95 / p99 interval | Mean CPU submission | Hitches over 100 ms |
+|---|---:|---|---:|---:|---:|---:|---:|
+| [Balanced](baselines/skim-balanced-v5.json.gz) | 1 | WebGPU | 105.40 | 105.4 | 9.1 / 9.4 ms | 3.19 ms | 2 |
+| Balanced | 2 | WebGL 2 | 120.00 | 120.0 | 8.5 / 9.2 ms | 3.98 ms | 0 |
+| [Balanced reversed](baselines/skim-balanced-reverse-v5.json.gz) | 1 | WebGL 2 | 120.00 | 119.8 | 9.3 / 9.4 ms | 3.94 ms | 0 |
+| Balanced reversed | 2 | WebGPU | 119.98 | 119.8 | 9.1 / 9.4 ms | 3.04 ms | 0 |
+| [High](baselines/skim-high-v5.json.gz) | 1 | WebGPU | 114.00 | 114.0 | 10.0 / 10.2 ms | 4.29 ms | 1 |
+| High | 2 | WebGL 2 | 87.20 | 87.2 | 16.8 / 17.6 ms | 5.42 ms | 0 |
+| [High reversed](baselines/skim-high-reverse-v5.json.gz) | 1 | WebGL 2 | 77.94 | 78.0 | 17.3 / 17.7 ms | 5.58 ms | 0 |
+| High reversed | 2 | WebGPU | 119.80 | 119.6 | 9.1 / 9.3 ms | 4.82 ms | 0 |
+
+With WebGPU first, Balanced recorded frame intervals of 441 and 174.9 ms and High recorded 249.9 ms. Their cause remains unresolved. Neither reverse run repeated them. Display refresh limits the fastest results. Sustained performance and physical phones remain untested for this stage. Recompute the table with `npm run report -- baselines/skim-*-v5.json.gz`.
+
+### Water and wheel contact
+
+Use the [water replays](README.md#inspect-the-water) to revisit these frames. The [contact test](tests/water-mesh.test.ts) measured a peak difference of **1.071 mm** between the rendered triangles and sampled water height at 129 wheel positions. The target is 20 mm. In the skim, the right main clears the moving surface by 0.684 mm at tick 586 and crosses it on tick 587. Water contact still ends the flight. The suspension receives no load from the free surface.
+
+| High view | Time | Frame | Flight state |
+|---|---:|---|---|
+| Skim · WebGPU | 4.883 s | [PNG](baselines/stage5/skim.png) | [JSON](baselines/stage5/skim.json) |
+| Skim · WebGL 2 | 4.883 s | [PNG](baselines/stage5/skim-gl.png) | [JSON](baselines/stage5/skim-gl.json) |
+| Bridge piers · WebGPU | 3.3 s | [PNG](baselines/stage5/river-bend.png) | [JSON](baselines/stage5/river-bend.json) |
+| Pond in calm air · WebGPU | 2 s | [PNG](baselines/stage5/pond-calm.png) | [JSON](baselines/stage5/pond-calm.json) |
+| Pond in 8 m/s wind · WebGPU | 2 s | [PNG](baselines/stage5/pond-wind.png) | [JSON](baselines/stage5/pond-wind.json) |
+| Pond in 65% rain · WebGPU | 2 s | [PNG](baselines/stage5/pond-rain.png) | [JSON](baselines/stage5/pond-rain.json) |
+
+The [flow and wave tests](tests/water.test.ts) track a marker within 0.5 m of the centreline over 28 km and check six sections within 1% of the prescribed 950 m³/s. The undisturbed pond has zero drift. With an 11 m/s wind, the measured periods were 1.92 s in the deep pond, 2.70 s in the shallows and 1.42 s in a following current. All three were within 4% of the dominant wave prediction.
+
+### Drying at Pine Bend
+
+Heavy rain stops at 60 s. The aircraft stays parked while the film drains. These Balanced WebGPU frames show how the last puddle under the right main outlasts the other two wet patches.
+
+| Time | Left main | Right main | Nose | Frame | Flight state |
+|---|---:|---:|---:|---|---|
+| 61 s | 3.30 mm | 5.35 mm | 4.93 mm | [PNG](baselines/stage5/drying-61.png) | [JSON](baselines/stage5/drying-61.json) |
+| 80 s | 0.19 mm | 1.09 mm | 0.74 mm | [PNG](baselines/stage5/drying-80.png) | [JSON](baselines/stage5/drying-80.json) |
+| 100 s | Dry | 0.28 mm | Dry | [PNG](baselines/stage5/drying-100.png) | [JSON](baselines/stage5/drying-100.json) |
+| 115 s | Dry | Dry | Dry | [PNG](baselines/stage5/drying-115.png) | [JSON](baselines/stage5/drying-115.json) |
+
+The [moving tire tests](tests/film.test.ts) check when each wheel regains dry grip and stops throwing spray. At 30 m/s the [braking test](tests/wet-gear.test.ts) measured 126.92, 176.62 and 297.38 m at 0%, 50% and 100% rain. Uniform depth reproduced 126.92, 176.89 and 297.95 m.
+
 ## Stage 4
 
 ### Night approach at 100% rain
