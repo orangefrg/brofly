@@ -1,5 +1,35 @@
 # Pine Bend · Graphics baselines
 
+## Stage 4
+
+### Night approach at 100% rain
+
+**Both renderers passed the 30 FPS target.** The [120-second production comparison](baselines/storm-100-v4.json.gz) ran on Mac in the Codex in-app browser at Balanced, 1366 × 769 pixels. WebGPU ran first. The export recorded 7.165 s of warmup on WebGPU and 4.000 s on WebGL 2, outside the timed passes.
+
+| Backend | Average FPS | Lowest 5 s FPS | p95 / p99 interval | Mean CPU submission | Hitches over 100 ms |
+|---|---:|---:|---:|---:|---:|
+| WebGPU | 119.98 | 119.4 | 9.2 / 9.4 ms | 2.07 ms | 0 |
+| WebGL 2 | 120.00 | 119.6 | 9.1 / 9.3 ms | 2.51 ms | 0 |
+
+Both exports contain identical flight data and end with **Arrived** at tick 13,934. Run `npm run report -- baselines/storm-100-v4.json.gz` to recompute the timings. Display refresh limits the comparison. Sustained performance on a physical phone remains unmeasured.
+
+### Cloud climb and night approach
+
+These [recorded flights](README.md#fly-through-the-weather) use the production build in the Codex in-app browser on Mac. The viewport was 1280 × 720 at 2×. High drew 2150 × 1209 pixels and Balanced drew 1366 × 769. Each image has a matching export of the aircraft, camera, weather and lighting event. Range is local to the aircraft.
+
+| View | Time | Range | Renderer and preset | Frame | State |
+|---|---:|---:|---|---|---|
+| Below the cloud base | 2 s | 10.5 km | WebGPU High | [Fields and mist](baselines/stage4/below-deck.png) | [JSON](baselines/stage4/below-deck.json) |
+| Inside the deck | 20 s | 122 m | WebGPU High | [Cloud entry](baselines/stage4/in-cloud.png) | [JSON](baselines/stage4/in-cloud.json) |
+| Above the deck | 80 s | 10.5 km | WebGPU High | [Cloud tops](baselines/stage4/cloud-tops.png) | [JSON](baselines/stage4/cloud-tops.json) |
+| In ground mist | 166 s | 647 m | WebGL 2 Balanced | [Runway threshold](baselines/stage4/runway-mist.png) | [JSON](baselines/stage4/runway-mist.json) |
+| 70% rain | 9.7167 s | 2.13 km | WebGPU Balanced | [Dark approach](baselines/stage4/storm-70.png) | [JSON](baselines/stage4/storm-70.json) |
+| 71% rain | 9.7167 s | 2.08 km | WebGPU Balanced | [First flash](baselines/stage4/storm-71.png) | [JSON](baselines/stage4/storm-71.json) |
+| 100% rain | 104.075 s | 1.17 km | WebGPU Balanced | [Flash on rollout](baselines/stage4/rollout-flash.png) | [JSON](baselines/stage4/rollout-flash.json) |
+| 100% rain | 106 s | 1.17 km | WebGPU Balanced | [Landing lights and spray](baselines/stage4/rollout-night.png) | [JSON](baselines/stage4/rollout-night.json) |
+
+At tick 1166 the two threshold runs use the same aircraft position and camera. Lightning reveals the fields in the 71% run. The 100% pair follows one landing through a later flash and back into darkness. Both use 4 mm of runway water. The recorded frames have flash reduction off.
+
 ## Stage 3
 
 ### Grass and tree motion
