@@ -610,10 +610,10 @@ function frame(now: number) {
     }
     if (started) {
       const wasFast = timer.fast
-      timer.advance(dt, sim, controls.sample)
+      timer.advance(dt, sim, controls.sample, screen.world.captureStep)
       if (wasFast && !timer.fast) notice('Back to real time')
     }
-    screen.world.fly(sim, controls.view, dt)
+    screen.world.fly(sim, controls.view, started ? 0 : dt)
     controls.paint()
   })
   if (now - hudTime >= 70 || !hudTime || sim.end) {

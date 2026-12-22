@@ -3,7 +3,11 @@ import { HDRLoader } from 'three/addons/loaders/HDRLoader.js'
 import { mountains, shower } from './alpine'
 import { createLandscape } from './landscape'
 import { createAircraft } from './aircraft'
-import { airport, contactShadow } from './airport'
+import { airport, contactShadow, playableAirport } from './airport'
+import { createSky } from './clouds'
+import { FlightMotion } from './flight-motion'
+import { createSpray } from './spray'
+import { createFlightRain } from './rain'
 import { createSkidMarks } from './skid-marks'
 import { clamp, flightAt, type View } from './flight'
 import { terrainAt } from './terrain'
@@ -15,6 +19,29 @@ export type API = 'WebGPU' | 'WebGL 2'
 export type World = Awaited<ReturnType<typeof buildWorld>>
 
 let skyData: Promise<T.DataTexture> | undefined
+
+async function startRenderer(canvas: HTMLCanvasElement, antialias: boolean, forceWebGL: boolean) {
+  const renderer = new T.WebGPURenderer({ canvas, antialias, alpha: false, forceWebGL })
+  const ready = renderer.init()
+  if (forceWebGL) return ready
+  // Three falls back on a rejected device request. An unanswered request
+  // must also leave a way to fly. Only time device setup, never asset loads.
+  let timer: number | undefined
+  const stalled = new Promise<undefined>((resolve) => {
+    timer = window.setTimeout(resolve, 6000)
+  })
+  try {
+    if (await Promise.race([ready, stalled])) return renderer
+  } finally {
+    clearTimeout(timer)
+  }
+  // A late WebGPU device must not bind to the fallback canvas.
+  void ready.then(() => renderer.dispose()).catch(() => {})
+  const fallback = document.createElement('canvas')
+  canvas.replaceWith(fallback)
+  return new T.WebGPURenderer({ canvas: fallback, antialias, alpha: false, forceWebGL: true }).init()
+}
+
 export async function buildWorld(
   canvas: HTMLCanvasElement,
   profile: QualityProfile,
@@ -28,8 +55,9 @@ export async function buildWorld(
       skyData = undefined
       throw error
     }))
-  const renderer = new T.WebGPURenderer({ canvas, antialias: false, alpha: false, forceWebGL: forceGL })
-  await renderer.init()
+  const antialias = playable && (profile.id === 'high' || profile.id === 'ultra')
+  const renderer = await startRenderer(canvas, antialias, forceGL)
+  canvas = renderer.domElement as HTMLCanvasElement
   const api: API =
     'isWebGPUBackend' in renderer.backend && renderer.backend.isWebGPUBackend ? 'WebGPU' : 'WebGL 2'
   renderer.onDeviceLost = lost
@@ -48,6 +76,11 @@ export async function buildWorld(
   const clearDensity = fogDensity(0)
   const fog = new T.FogExp2(0x919aaa, clearDensity)
   scene.fog = fog
+  const motion = new FlightMotion()
+  const clouds = playable ? createSky(scene, sky, fog, motion.clouds) : undefined
+  const ambient = new T.HemisphereLight(0xfff6ee, 0xbaa996, 0.65)
+  const overcast = new T.Color(0xcadbf1)
+  const wetGround = new T.Color(0x818d94)
   const sun = new T.DirectionalLight(0xffd2a0, 2.05)
   sun.castShadow = true
   sun.shadow.mapSize.setScalar(profile.shadow)
@@ -56,28 +89,22 @@ export async function buildWorld(
   Object.assign(sun.shadow.camera, { left: -9, right: 9, top: 9, bottom: -9, near: 1, far: 82 })
   sun.shadow.camera.updateProjectionMatrix()
   const gl = api === 'WebGL 2' ? canvas.getContext('webgl2') : null
-  const landscape = createLandscape(profile, playable, gl?.getParameter(gl.MAX_TEXTURE_SIZE)),
+  const landscape = createLandscape(profile, playable, gl?.getParameter(gl.MAX_TEXTURE_SIZE), clouds),
     peaks = mountains(profile),
-    rain = shower(profile),
-    plane = createAircraft()
-  const contact = contactShadow()
+    rain = playable ? createFlightRain(profile) : shower(profile),
+    plane = createAircraft(playable)
+  const contact = contactShadow(playable)
   const marks = playable ? createSkidMarks() : null
-  if (marks) scene.add(marks.mesh)
-  scene.add(
-    landscape.root,
-    plane.root,
-    airport(),
-    rain.mesh,
-    peaks,
-    sun,
-    sun.target,
-    contact,
-    new T.HemisphereLight(0xfff6ee, 0xbaa996, 0.65),
-  )
-  if (playable) {
-    const departure = airport()
-    departure.position.z = 20000
-    scene.add(departure)
+  const spray = playable ? createSpray(profile) : null
+  const windsockWind = new T.Vector3()
+  const strips: ReturnType<typeof playableAirport>[] = []
+  scene.add(landscape.root, plane.root, rain.mesh, peaks, sun, sun.target, contact, ambient)
+  if (marks && spray) {
+    const arrival = playableAirport()
+    const departure = playableAirport(arrival)
+    departure.root.position.z = 20000
+    strips.push(arrival, departure)
+    scene.add(arrival.root, departure.root, marks.mesh, spray.mesh)
     rain.mesh.visible = false
     // Keep distant ridges outside the collision region. A fog-colored
     // apron joins the last rolling hills to the base of the range.
@@ -89,7 +116,7 @@ export async function buildWorld(
     apron.rotation.x = -Math.PI / 2
     apron.position.set(0, -34, 10000)
     scene.add(apron)
-  }
+  } else scene.add(airport())
   let scale = 1
   function resize(newScale = scale) {
     scale = newScale
@@ -133,54 +160,52 @@ export async function buildWorld(
     contact.position.set(f.x, 0.103, f.z)
     contact.material.opacity = 0.69 * Math.exp(-0.53 * f.height)
     landscape.update(t, camera)
-    rain.update(t, camera, f.speed)
+    if ('update' in rain) rain.update(t, camera, f.speed)
     renderer.render(scene, camera)
     return f
   }
   let chaseHeading = 0,
     chaseTilt = 0
-  function restoreChase(state: { heading: number; tilt: number }) {
+  function restoreChase(state: { heading: number; tilt: number; motion: FlightMotion }) {
     chaseHeading = state.heading
     chaseTilt = state.tilt
+    motion.copy(state.motion)
   }
   function chase(sim: FlightSim, dt: number) {
-    const blend = sim.time < 0.1 ? 1 : 1 - Math.exp(-6 * dt)
+    if (sim.time < 0.1) {
+      chaseHeading = sim.heading
+      chaseTilt = sim.pitch
+      return
+    }
+    const blend = 1 - Math.exp(-6 * dt)
     const delta = sim.heading - chaseHeading
     // Looking down a vertical flight path makes Euler heading ambiguous.
     // Hold the horizon during autorotation so the wing drop remains visible.
     const follow = sim.spinning ? 0 : clamp((Math.cos(sim.pitch) - 0.12) / 0.35)
-    const slew = sim.time < 0.1 ? Math.PI : 1.75 * dt
+    const slew = 1.75 * dt
     chaseHeading += clamp(Math.atan2(Math.sin(delta), Math.cos(delta)) * blend, -slew, slew) * follow
     chaseTilt += (sim.pitch - chaseTilt) * blend
   }
-  // Scrubbing must reconstruct the camera, propeller and tire history even
-  // if the replay skips straight from the runway to the last recorded tick.
-  let recording: FlightSim | undefined
-  let recordedTime = 0,
-    recordedPhase = 0
+  // Both the live clock and recorded input stream call this after every
+  // solver tick, including the intervening ticks on a long forward seek.
   function captureStep(sim: FlightSim) {
-    if (sim !== recording) {
-      recording = sim
-      chaseHeading = chaseTilt = recordedTime = recordedPhase = 0
-    }
-    const dt = sim.time - recordedTime
-    recordedTime = sim.time
-    recordedPhase = (recordedPhase + (dt * sim.surfaces.rpm * Math.PI) / 30) % (2 * Math.PI)
+    const dt = motion.advance(sim)
     chase(sim, dt)
     marks?.update(sim)
+    spray?.step(sim)
   }
-  function fly(sim: FlightSim, view: View, dt: number, captured = false) {
+  function fly(sim: FlightSim, view: View, previewDt: number, captured = false) {
     const ac = plane.root
     const { x, y, z } = sim.position
     ac.position.copy(sim.position)
     ac.quaternion.copy(sim.orientation)
-    if (captured) {
-      if (recording !== sim) captureStep(sim)
-    } else {
+    if (sim.time === 0) {
+      motion.advance(sim, captured ? 0 : previewDt)
+      chase(sim, 0)
       marks?.update(sim)
-      chase(sim, dt)
     }
-    plane.update(sim.time, 0, sim.surfaces, sim.gearState.wheels, captured ? recordedPhase : undefined)
+    const { time } = motion
+    plane.update(time, 0, sim.surfaces, sim.gearState.wheels, motion.phase)
     peaks.position.set(x * 0.66, 0, z - 1620)
     sun.target.position.copy(sim.position)
     sun.position.set(x + 16, y + 9, z - 38)
@@ -188,7 +213,7 @@ export async function buildWorld(
     contact.visible = h < 16
     contact.position.set(x, terrainAt(x, z) + 0.104, z)
     contact.rotation.set(-Math.PI / 2, -sim.heading, 0, 'YXZ')
-    contact.material.opacity = 0.69 * Math.exp(-0.53 * h)
+    contact.material.opacity = 0.44 * Math.exp(-0.75 * h)
     const az = view.yaw - chaseHeading + (view.mode === 'Side' ? 1.203 : 0)
     // Leave room for a vertical wingspan between the cue and the instruments.
     // Keep a fixed distance through the maneuver so a wing drop never pumps the zoom.
@@ -215,12 +240,18 @@ export async function buildWorld(
     // Leave room for the control deck on shorter displays.
     const lift = clamp((canvas.clientHeight - 535) / 300)
     camera.lookAt(x, y + radius * (0.008 + 0.044 * lift), z)
-    const amount = sim.weather.rain
-    fog.density = sim.weather.fogDensity
-    sun.intensity = 2.05 * (1 - 0.78 * amount)
-    // In a downpour the sunset is obscured, including above the ridgeline.
-    scene.background = amount >= 0.8 ? fog.color : sky
-    scene.backgroundIntensity = 0.24 * (1 - 0.45 * amount)
+    const env = sim.weather.environment
+    clouds?.update(env)
+    sun.intensity = env.direct
+    sun.color.setHex(0xffd2a0).lerp(overcast, env.cover)
+    ambient.intensity = env.ambient
+    ambient.color.setHex(0xfff6ee).lerp(overcast, env.cover)
+    ambient.groundColor.setHex(0xbaa996).lerp(wetGround, env.cover)
+    renderer.toneMappingExposure = env.exposure
+    for (const strip of strips) {
+      sim.weather.sample(-34, 6.1, strip.root.position.z - 61, time, sim.wind, windsockWind)
+      strip.update(time, env.waterMm, windsockWind)
+    }
     // The distant peaks have dry haze baked into their colors. Apply only
     // the extra loss of contrast from rain at the nearest ridge (~8 km).
     const contrast = Math.exp((clearDensity ** 2 - fog.density ** 2) * 8000 ** 2)
@@ -231,13 +262,15 @@ export async function buildWorld(
       peaks.material.transparent = fading
       peaks.material.needsUpdate = true
     }
-    rain.fly(dt, camera, amount, sim.localWind, sim.velocity, captured ? sim.time : undefined)
-    landscape.update(sim.time, camera, fog.density / clearDensity)
+    if ('fly' in rain) rain.fly(camera, env.rain, motion.wind, sim.velocity, motion.rain)
+    spray?.update(sim, camera, time)
+    landscape.update(time, camera, env.fogDensity / clearDensity, sim, spray?.wake)
     renderer.render(scene, camera)
   }
   async function dispose() {
     renderer.onDeviceLost = () => {}
     landscape.dispose()
+    clouds?.dispose()
     const resources = new Set<T.Material | T.BufferGeometry | T.Texture>()
     scene.traverse((obj) => {
       if ('geometry' in obj && obj.geometry instanceof T.BufferGeometry) resources.add(obj.geometry)
@@ -258,6 +291,7 @@ export async function buildWorld(
   function setDetail(detail: number) {
     landscape.setDetail(detail)
     rain.setDetail(detail)
+    spray?.setDetail(detail)
   }
   const gpuTimer = new T.GPUTimer(renderer)
   return {
@@ -267,7 +301,7 @@ export async function buildWorld(
     render,
     fly,
     get chaseState() {
-      return { heading: chaseHeading, tilt: chaseTilt }
+      return { heading: chaseHeading, tilt: chaseTilt, motion }
     },
     restoreChase,
     captureStep,

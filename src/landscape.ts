@@ -15,6 +15,10 @@ import {
 } from 'three/tsl'
 
 import { atlasSize, type QualityProfile } from './quality.ts'
+import type { CloudLayer } from './clouds.ts'
+import type { FlightSim } from './simulation.ts'
+import type { Wake } from './wake.ts'
+import { surfaceAir, verge, type SurfaceAir } from './verge.ts'
 import {
   angle,
   bank,
@@ -158,14 +162,28 @@ function parcels(profile: QualityProfile, playable: boolean, limit: number) {
       ctx.fillRect(-91 + i * 8.4, z - 1380, 4, 1610)
     }
   }
+  // A single soft stamp for tree contact shade keeps the distant canopy
+  // grounded without competing with the close aircraft shadow.
+  const stamp = canvas(48)
+  const penumbra = stamp.createRadialGradient(24, 24, 0, 24, 24, 24)
+  penumbra.addColorStop(0, 'rgba(16,25,18,.72)')
+  penumbra.addColorStop(0.42, 'rgba(20,33,20,.55)')
+  penumbra.addColorStop(1, 'rgba(20,33,20,0)')
+  stamp.fillStyle = penumbra
+  stamp.fillRect(0, 0, 48, 48)
   for (const tree of trees) {
     const w = tree.size * 0.36
+    if (playable) {
+      ctx.drawImage(stamp.canvas, tree.x - 2 * w, tree.z - 1.4 * w, 3 * w, 5 * w)
+      continue
+    }
     ctx.fillStyle = 'rgba(21,37,19,.59)'
     ctx.beginPath()
     ctx.ellipse(tree.x - w * 0.33, tree.z + w * 0.58, w, w * 1.65, 0.35, 0, Math.PI * 2)
     ctx.fill()
   }
-  // Soft, broad areas of light and cloud shadows integrate the field boundaries.
+  // Only the original scripted comparison keeps baked clouds.
+  if (playable) return { map: fromCanvas(ctx), trees, farms }
   for (let i = 0; i < shadows.length; i++) {
     const { x, z, radius } = shadows[i]
     const g = ctx.createRadialGradient(x, z, 0, x, z, radius)
@@ -198,7 +216,14 @@ function grain() {
   return t
 }
 
-function groundTiles(root: THREE.Group, map: THREE.Texture, profile: QualityProfile, playable: boolean) {
+function groundTiles(
+  root: THREE.Group,
+  map: THREE.Texture,
+  profile: QualityProfile,
+  playable: boolean,
+  clouds?: CloudLayer,
+  air?: SurfaceAir,
+) {
   const length = playable ? routeLength : SPAN,
     start = playable ? routeStart : -5120
   const detail = grain()
@@ -208,9 +233,29 @@ function groundTiles(root: THREE.Group, map: THREE.Texture, profile: QualityProf
   const farmland = texture(map, uv()).rgb
   // Above the foothills replace cultivated fields with rough, wooded slopes.
   const hillside = vec3(0.062, 0.089, 0.048).mul(texture(detail, grainUV.mul(3)).rgb.mul(1.65))
-  mat.colorNode = mix(farmland, hillside, smoothstep(26, 125, positionLocal.y))
+  let color = mix(farmland, hillside, smoothstep(26, 125, positionLocal.y))
     .mul(noise)
     .mul(texture(detail, grainUV.mul(371)).rgb.mul(1.45))
+  if (air) {
+    // Follow the exact intersection of the terrain triangles with the river.
+    // The noisy upper edge keeps the gravel shelf from reading as a contour.
+    const height = positionLocal.y.sub(WATER)
+    const gravel = texture(detail, positionLocal.xz.mul(0.073)).r
+    const bank = smoothstep(1.2, 2.85, height.add(noise.r.sub(1).mul(2))).oneMinus()
+    const dry = smoothstep(0.05, 0.51, height.sub(air.rain.mul(0.2)))
+    const shore = mix(vec3(0.12, 0.11, 0.085), vec3(0.51, 0.46, 0.35), dry)
+      .mul(gravel.mul(1.44))
+      .mul(noise.r)
+    color = mix(color, shore, bank)
+    if (clouds) {
+      const cloudUV = positionLocal.xz.sub(uniform(clouds.offset)).div(1600)
+      const shadow = smoothstep(0.43, 0.77, texture(clouds.map, cloudUV).r).mul(
+        air.rain.mul(-0.72).add(1),
+      )
+      color = color.mul(mix(vec3(1.08, 1.06, 1), vec3(0.56, 0.65, 0.78), shadow))
+    }
+  }
+  mat.colorNode = color
 
   const visibleTiles: { mesh: THREE.Mesh; x: number; z: number }[] = []
   const tiles: {
@@ -253,6 +298,7 @@ function groundTiles(root: THREE.Group, map: THREE.Texture, profile: QualityProf
       const inner = i >= -2 && i < 2 && j >= -2 && j < 4
       const standard = patch(x, z, playable ? TILE / routePitch : inner ? 32 : 16)
       const mesh = new THREE.Mesh(standard, mat)
+      mesh.receiveShadow = playable
       mesh.name = 'Valley ' + i + '/' + j
       root.add(mesh)
       if (playable) visibleTiles.push({ mesh, x: x + TILE / 2, z: z + TILE / 2 })
@@ -371,6 +417,10 @@ function forest(root: THREE.Group, trees: Tree[], profile: QualityProfile, playa
     shade = new THREE.Color()
   for (const pine of [true, false]) {
     const { geom, mat } = foliage(pine)
+    if (playable) {
+      mat.alphaToCoverage = profile.id === 'high' || profile.id === 'ultra'
+      if (mat.alphaToCoverage) mat.alphaTest = 0.2
+    }
     // Visibility bands keep trees out of the draw list once hidden by haze.
     // Every playable tier keeps all physical obstacles at the same locations.
     const stands = new Map<number, Tree[]>()
@@ -505,7 +555,51 @@ function waveNormals() {
   return ripples
 }
 
-function waterway(root: THREE.Group, playable: boolean) {
+// Small gravel bars at the Pine Bend crossing. Find the real waterline on
+// each side, which can differ by metres from the analytic bank function.
+function gravelBars() {
+  const random = rng(871)
+  const stones = new THREE.InstancedMesh(
+    new THREE.IcosahedronGeometry(),
+    new THREE.MeshLambertMaterial(),
+    1800,
+  )
+  const t = new THREE.Object3D()
+  const color = new THREE.Color()
+  let count = 0
+  for (const side of [-1, 1]) {
+    for (let z = 700; z < 1320; z += 3 + 8 * random()) {
+      const mid = river(z, true)
+      let lo = 0,
+        hi = 300
+      for (let i = 0; i < 11; i++) {
+        const d = (lo + hi) / 2
+        if (terrainAt(mid + side * d, z) > WATER) hi = d
+        else lo = d
+      }
+      const size = 4 + random() * 15
+      for (let i = 0; i < size && count < stones.instanceMatrix.count; i++) {
+        const x = mid + side * (hi + random() * 5)
+        const p = z + random() * 4 - 2
+        const y = terrainAt(x, p)
+        if (y <= WATER || y > WATER + 1.7) continue
+        const r = 0.1 + random() ** 2 * 0.5
+        t.position.set(x, y - r * 0.07, p)
+        t.scale.set(r, r * 0.38, r * 0.74)
+        t.rotation.set(0.25 * random(), random() * Math.PI, 0.15)
+        t.updateMatrix()
+        stones.setMatrixAt(count, t.matrix)
+        const shade = 0.11 + 0.56 * random()
+        stones.setColorAt(count++, color.setRGB(shade, shade * 0.93, shade * 0.81))
+      }
+    }
+  }
+  stones.name = 'Pine Bend gravel bars'
+  stones.count = count
+  return stones
+}
+
+function waterway(root: THREE.Group, playable: boolean, air?: SurfaceAir) {
   const length = playable ? routeLength : SPAN
   const g = new THREE.PlaneGeometry(600, length, 1, Math.ceil(length / 12))
   g.rotateX(-Math.PI / 2)
@@ -535,7 +629,18 @@ function waterway(root: THREE.Group, playable: boolean) {
     metalness: 0.035,
     normalMap: ripples,
   })
-  m.normalNode = normalMap(mix(current, waves, 0.44), vec2(0.32, 0.27))
+  const blended = mix(current, waves, 0.44)
+  if (air) {
+    // Ripple coordinates are in world metres. Use the same basis on both
+    // sides of each segment instead of differentiating the winding bank UV.
+    const tangent = new THREE.BufferAttribute(new Float32Array(pos.count * 4), 4)
+    for (let i = 0; i < pos.count; i++) tangent.setXYZW(i, 1, 0, 0, 1)
+    g.setAttribute('tangent', tangent)
+    const wash = air.at(p).b
+    const fine = texture(ripples, p.mul(0.17).add(vec2(-0.038, 0.11).mul(clock))).rgb
+    m.normalNode = normalMap(mix(blended, fine, wash), vec2(0.32, 0.27).add(wash.mul(0.84)))
+    m.roughnessNode = wash.mul(0.25).add(0.27)
+  } else m.normalNode = normalMap(blended, vec2(0.32, 0.27))
   const bankMask = smoothstep(0.48, 1, uv().x.abs().add(current.r.sub(0.5).mul(0.54)))
   const bridgeDist = p.x
     .sub(bridgeX)
@@ -550,6 +655,7 @@ function waterway(root: THREE.Group, playable: boolean) {
   const distance = playable ? positionView.length().mul(haze) : positionView.length()
   m.outputNode = vec4(mix(blue, output.rgb, smoothstep(1050, 3800, distance)), 1)
   const water = new THREE.Mesh(g, m)
+  water.receiveShadow = playable
   water.name = 'River'
   root.add(water)
   return (t: number, densityRatio: number) => {
@@ -635,23 +741,36 @@ function bridge() {
   return mesh
 }
 
-export function createLandscape(profile: QualityProfile, playable = false, limit = Infinity) {
+export function createLandscape(
+  profile: QualityProfile,
+  playable = false,
+  limit = Infinity,
+  clouds?: CloudLayer,
+) {
   const root = new THREE.Group()
   root.name = 'Pine Bend valley'
   const { map, trees, farms } = parcels(profile, playable, limit)
-  const { refresh, dispose } = groundTiles(root, map, profile, playable)
+  const air = playable ? surfaceAir() : undefined
+  const grass = air && verge(profile, air)
+  if (grass) root.add(grass.mesh, gravelBars())
+  const ground = groundTiles(root, map, profile, playable, clouds, air)
   const updateTrees = forest(root, trees, profile, playable)
   villages(root, farms, playable)
   root.add(bridge())
-  const flow = waterway(root, playable)
+  const flow = waterway(root, playable, air)
   let detail = 1
   function setDetail(value: number) {
     detail = THREE.MathUtils.clamp(value, 0, 1)
   }
-  function update(time: number, camera: THREE.Camera, densityRatio = 1) {
-    refresh(camera.position)
+  function update(time: number, camera: THREE.Camera, densityRatio = 1, sim?: FlightSim, wake?: Wake) {
+    if (sim && wake && grass) air?.update(time, sim, wake, grass.update(camera.position))
+    ground.refresh(camera.position)
     updateTrees(camera.position, detail)
     flow(time, densityRatio)
+  }
+  function dispose() {
+    air?.map.dispose()
+    ground.dispose()
   }
   return { root, update, dispose, setDetail }
 }

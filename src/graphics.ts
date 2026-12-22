@@ -68,6 +68,8 @@ export async function openDisplay(
       preflight = await calibrate(world, () => warm(world))
       const chosen = chooseProfile(preflight.intervalsMs, preflight.submitMs, maximum, preflight.gpuMs)
       if (chosen !== world.profile.id) {
+        // Reuse preflight's fallback if WebGPU was unavailable.
+        forceGL = world.api === 'WebGL 2'
         disposed = true
         await world.dispose()
         world = await create(chosen)

@@ -24,7 +24,7 @@ Build this on the existing 20 km route, with both strips and both river crossing
 
 ## 1. Establish the baseline and controls · implemented
 
-The original [90-second replay](benchmark.html) remains `pine-bend-v1`. Four [recorded flights](src/capture.ts) use the playable landscape, aircraft rig, weather and physics under `pine-bend-flight-v1`. See the [fixed camera references and Mac results](BENCHMARK.md) and [instructions for repeating each shot](README.md#explore-the-graphics-benchmark).
+The original [90-second replay](benchmark.html) remains `pine-bend-v1`. The [recorded flights](src/capture.ts) use the playable landscape, aircraft rig, weather and physics under `pine-bend-flight-v1`. See the [fixed camera references and Mac results](BENCHMARK.md) and [instructions for repeating each shot](README.md#explore-the-graphics-benchmark).
 
 | Reference view | What to preserve or improve |
 |---|---|
@@ -54,14 +54,15 @@ Stage 1 sets the pixel and shadow caps below and scales terrain resolution, fiel
 
 **Checks** — [Controller tests](tests/auto-quality.test.ts) exercise slow, fast, capped, interrupted and sparsely timed runs. [Replay tests](tests/replay.test.ts) check renderer replacement, seeks, warmup and export. The [headless water-entry test](tests/capture.test.ts) reproduces first contact and the current impact outcome. Both backends passed the fixed-size Mac comparison. See the [aircraft shortlist](#ready-made-components-to-evaluate) below.
 
-## 2. Build the wet approach
+## 2. Build the wet approach · implemented
 
-- Extend [Weather.sample](src/weather.ts) with a shared environment description for light, precipitation, humidity, visibility and surface water. Sample local wind in world space. Expose the propwash estimate and wing loads from [aerodynamics](src/aerodynamics.ts). Store a short, wind-drifted trail behind the aircraft that decays with age and distance above the surface. Grass, spray, mist and water sample the same trail.
-- Use one timeline for moving weather, water and effects. Let the parked preview animate without changing the launch state. Run flight effects on simulation seconds, including 4× time. Freeze on pause. Clear or reconstruct particle, wake and temporal histories on restart and replay seek.
-- Replace the abrupt sky change at 80% rain in [world.ts](src/world.ts) with a continuous blend. Match direct light, ambient light, reflection environment, fog and exposure. Remove baked cloud shadows from the approach fields and project a simple wind-driven cloud layer onto them. Keep a sharp aircraft shadow and soften distant shadows. Test edge smoothing on the propeller, trees and runway paint.
-- Start with one detailed runway, verge, windsock, hangar and a section of riverbank. Drive [pavement roughness and lamp reflections](src/airport.ts) from the existing water depth. Make wet asphalt darker with broken highlights. Preserve paint, rubber and aggregate under the film. Add local grass bending and wheel spray using actual contact, speed and water depth.
+- [Weather.sampleEnvironment](src/weather.ts) combines light, precipitation, humidity, visibility and surface water with the solver’s local wind. [Propwash and wing lift](src/aerodynamics.ts) feed a [short wake](src/wake.ts) that drifts with the wind and weakens with age and height. Grass, spray, mist and river ripples sample the trail.
+- [Flight motion](src/flight-motion.ts) follows each 120 Hz step, including at 4× speed. The parked preview has its own clock. Pause freezes the scene. A backward seek rebuilds motion, camera, wake and tire history from the recording.
+- [Clouds](src/clouds.ts) move over the fields. Sky, direct and ambient light, reflections, fog and exposure change continuously with rain. The playable scene uses filtered runway markings, softened tree edges and a rotating propeller disc. High and Ultra add multisampling.
+- Both strips share the [pavement material](src/airport-pavement.ts), hangar details and animated windsocks. Water depth controls roughness and broken lamp reflections over paint, rubber and aggregate. The [verge](src/verge.ts) bends with local airflow. [Wheel spray](src/spray.ts) depends on load, speed, surface and water depth.
+- The GPU draws [wind-driven rain streaks](src/rain.ts) in a moving volume ahead of the camera. The spray fans follow the lateral ejection seen in [NASA’s tire study](https://ntrs.nasa.gov/citations/19870015025). Visual references include [Cessna ground roll, figure 7](https://www.atsb.gov.au/investigations/ao-2025-002), a [Sydney landing photo](https://commons.wikimedia.org/wiki/File:Fiji_airlines_plane_landing_with_spray_from_wet_tarmac.jpg) and [Zurich touchdown footage](https://www.youtube.com/watch?v=5iAf2lVtcvU&t=16s). Use the larger aircraft as references for shape and timing. Scale the effect to the tourer’s tires and speed.
 
-**Pass** — Replay both crosswind directions at 0%, 50% and 100% rain. Check for 0, 1 and 4 mm of runway water in the current steady scenario. The dry run has no wet streaks or spray. Spray begins at each wheel independently, blows downwind and stops at liftoff. Keep the [wet braking tests](tests/wet-gear.test.ts) passing. Measure this scene on phones before increasing density.
+**Checks** — [Six landings](README.md#compare-the-wet-approach) cover both crosswind directions at 0%, 50% and 100% rain. [Spray tests](tests/wake.test.ts) verify 0, 1 and 4 mm of runway water, dry contact, independent wheel emission, drift and fade after liftoff. [Clock tests](tests/flight-motion.test.ts) cover preview and 4× flight. See the [wet braking tests](tests/wet-gear.test.ts) and [renderer results](BENCHMARK.md#stage-2). Physical phone measurements are still due before increasing density.
 
 ## 3. Extend the scene across the valley
 
@@ -88,7 +89,7 @@ Keep weather controls independent of graphics quality. Save them with the scenar
 
 Use one world-space cloud density field for the view from below, inside and above the deck, its shadows and the loss of visibility. Approximate it with layers and in-cloud fog on Low. On High and Ultra, sample the volume along view rays at reduced resolution, reuse previous frames and reject stale samples during fast rolls. Blend smoothly into terrain and mountain mist.
 
-Replace the CPU-updated rain lines in [alpine.ts](src/alpine.ts) with nearby wind-driven streaks, middle-distance droplets, distant rain curtains and surface impacts. Use the camera's motion for streak appearance and world velocity for impacts. At 100%, fill the view with a sustained downpour, including backlit drops and spray in landing lights. Maintain the apparent density on Low with cheaper layers. Avoid drawing through roofs or the airframe.
+Extend the [nearby rain streaks](src/rain.ts) with middle-distance droplets, distant rain curtains and surface impacts. Account for camera orbit in streak appearance and use world velocity for impacts. At 100%, include backlit drops and spray in landing lights. Maintain the apparent density on Low with cheaper layers. Avoid drawing through roofs or the airframe. Preserve the scripted benchmark’s [original rain lines](src/alpine.ts).
 
 For rain **above 70%**, schedule seeded storm flashes and distance-delayed thunder in [audio.ts](src/audio.ts), day or night. Illuminate clouds, terrain, water and the aircraft from the same flash. Respect mute, pause and a reduced-flash option. Use the [National Weather Service timing reference](https://www.weather.gov/safety/lightning-science-overview) for the delay.
 

@@ -94,7 +94,7 @@ export function mountains(profile: QualityProfile) {
   )
 }
 
-// Rain falls in world space and wraps in a small box around the camera.
+// Keep the pine-bend-v1 scripted workload and its original line counts.
 export function shower(profile: QualityProfile) {
   const count = profile.rainDrops
   const opacity = 0.255
@@ -147,24 +147,5 @@ export function shower(profile: QualityProfile) {
     streak.set(4, -13, speed)
     draw(camera, count)
   }
-  function fly(
-    dt: number,
-    camera: T.Camera,
-    amount: number,
-    wind: T.Vector3,
-    velocity: T.Vector3,
-    absoluteTime?: number,
-  ) {
-    mesh.visible = amount > 0
-    if (!mesh.visible) return
-    streak.copy(wind)
-    streak.y -= 13
-    // Live rain drifts even before takeoff. A capture at a chosen time
-    // uses its wind sample alone and is independent of earlier frames.
-    if (absoluteTime === undefined) drift.addScaledVector(streak, dt)
-    else drift.copy(streak).multiplyScalar(absoluteTime)
-    streak.sub(velocity)
-    draw(camera, Math.ceil(count * amount))
-  }
-  return { mesh, update, fly, setDetail }
+  return { mesh, update, setDetail }
 }

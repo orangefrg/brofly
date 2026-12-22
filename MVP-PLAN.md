@@ -108,7 +108,7 @@ Use the [National Weather Service description of thermal and mountain turbulence
 
 ## Browser architecture and graphics
 
-Stage 1 of the [graphics plan](GRAPHICS-PLAN.md) is implemented. **Pause → Graphics** offers Auto and four fixed presets. The [benchmark](BENCHMARK.md) preserves the original scripted run and adds four repeatable gameplay captures, including a first-contact water test. The wet approach is next.
+Stages 1 and 2 of the [graphics plan](GRAPHICS-PLAN.md) are implemented. **Pause → Graphics** offers Auto and four fixed presets. The [benchmark](BENCHMARK.md) preserves the original scripted run and includes the river skim, stationary propwash and [six crosswind landings](README.md#compare-the-wet-approach). Check the wet approach on phones before increasing scenery density.
 
 - **Runtime.** Use TypeScript and Vite, [Three.js WebGPURenderer](https://threejs.org/manual/pages/webgpurenderer) with WebGPU preferred and automatic WebGL 2 fallback, Web Audio and a native-resolution HTML overlay. Run on HTTPS or localhost. Package for static hosting. Save preferences and the last scenario locally. Keep simulation modules independent of the renderer.
 - **Backend parity.** Keep common materials and custom shaders in Three.js node materials and TSL. Keep the same terrain, weather, controls and camera path on both backends. Any later WebGPU compute acceleration must have a working fallback. Inspect the initialized backend and surface failures. Rebuild on a fresh canvas after a device loss, invalidate the active benchmark and offer a retry.

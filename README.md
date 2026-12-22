@@ -1,12 +1,12 @@
 # Pine Bend
 
-[Fly the 20 km route](http://127.0.0.1:4173/) from Mill Field to Pine Bend in a single-engine tourer. The two strips face north, with a low ridge and two river crossings between them. A flight takes about eight minutes. For a shorter session, open **Pause → Practice approach** to start 3 km out with the gear down. The [graphics benchmark](http://127.0.0.1:4173/benchmark.html) includes the original scripted replay and four recorded flights.
+[Fly the 20 km route](http://127.0.0.1:4173/) from Mill Field to Pine Bend in a single-engine tourer. The two strips face north, with a low ridge and two river crossings between them. A flight takes about eight minutes. For a shorter session, open **Pause → Practice approach** to start 3 km out with the gear down. The [graphics benchmark](http://127.0.0.1:4173/benchmark.html) includes a scripted replay and recorded flights, including [the same landing in dry weather and rain](#compare-the-wet-approach).
 
 ## Graphics settings
 
 Press **P → Graphics** to see the current renderer, preset, resolution, scale, FPS and adjustments. Choose **Auto** (default), **Low**, **Balanced**, **High** or **Ultra**. Changes take effect on resume and preserve your flight. The browser saves the choice separately from weather. **Export JSON** records the active settings, preflight samples and adjustments since the renderer loaded.
 
-Auto samples a warmed Low scene and caps the initial preset according to available memory and input device. It aims for 30 FPS with a 28 ms work budget. After sustained overload, it reduces 3D resolution in 10% steps down to 60% per axis. If that helps little or reaches the floor, it trims distant trees and rain streaks. After ten seconds of headroom it tries restoring one step and reverts if performance drops. The instruments remain sharp and the simulation stays at 120 Hz.
+Auto samples a warmed Low scene and caps the initial preset according to available memory and input device. It aims for 30 FPS with a 28 ms work budget. After sustained overload, it reduces 3D resolution in 10% steps down to 60% per axis. If that helps little or reaches the floor, it trims distant trees, rain streaks and spray particles. After ten seconds of headroom it tries restoring one step and reverts if performance drops. The instruments remain sharp and the simulation stays at 120 Hz.
 
 Fixed presets keep resolution and detail locked for a given viewport. Use `?quality=auto`, `low`, `balanced`, `high` or `ultra` to override the saved mode on load. Add `&backend=webgl` to force WebGL 2.
 
@@ -63,10 +63,14 @@ Both strips immediately take on the selected water depth. Grass loses grip in ra
 
 ## Scope of this build
 
-- The [simulation](src/simulation.ts) integrates six degrees of freedom at 120 Hz. It updates body rates from moments and inertia, integrates orientation as a quaternion and applies each wheel’s load at its contact point. A fixed-pitch propeller reacts to engine power and forward speed. The full tank adds 120 kg to 930 kg dry loaded mass.
+- The [simulation](src/simulation.ts) integrates six degrees of freedom at 120 Hz. It updates body rates from moments and inertia, integrates orientation as a quaternion and applies each wheel’s load at its contact point. The full tank adds 120 kg to 930 kg dry loaded mass.
+- The engine responds to throttle with a 0.25 s time constant. The difference between shaft torque and propeller load accelerates the engine and fixed-pitch propeller together. Their combined inertia is set to 1.5 kg·m². The prop spins clockwise from the pilot’s seat. Reaction torque tends to roll the aircraft left. Gyroscopic precession adds right yaw during a pull and pitches the nose down during right yaw. The [propulsion tests](tests/propulsion.test.ts) check both effects, spool time and local propwash.
 - The [dry standard atmosphere](src/atmosphere.ts) uses height above sea level for temperature and density, following the [standard atmosphere model](https://www.grc.nasa.gov/www/K-12/BGP/atmosmet.html). The naturally aspirated engine uses the [SFTE full-throttle density correction](https://society-of-flight-test-engineers.github.io/quarto-handbook/10-reciprocating-engines.html) at fixed RPM. Part throttle uses the same fractional loss as an approximation. Mixture is automatic. In the [cruise test](tests/altitude.test.ts), at 65% throttle in still air, the plane settles at 107 kt true and 11.7 kg/100 km near 370 m, versus 98 kt and 9.1 kg/100 km near 3,000 m. These figures exclude the climb.
 - Each [gear leg](src/gear.ts) has 160 mm of spring travel, rebound damping and a progressive stop. A hard secondary strike can damage the aircraft even after the mains touch down. Braking and cornering share each tire’s grip, which falls beyond peak slip as in [NASA tire tests](https://ntrs.nasa.gov/citations/19720016364). Grip, inertia and spring constants are tuned for this fictional airplane. The [gear tests](tests/gear.test.ts) cover static hold, hard impacts, asymmetric loads, wheel lock, recovery and dry pavement versus grass.
-- [Aerodynamics](src/aerodynamics.ts) samples the [wind field](src/weather.ts) at the center of gravity, twelve wing sections, both horizontal tail halves and the fin. Each section sees the aircraft's translation and rotation, local wind, twist and applicable propwash. Local angle of attack, control deflections and separation history determine lift, drag and pitching moment. The resulting forces can produce wing drop, autorotation and recovery. The spin indicator only observes the motion.
+- [Aerodynamics](src/aerodynamics.ts) models six strips per wing, three per horizontal stabilizer and three up the vertical fin. Each strip samples the [wind field](src/weather.ts) at its own position and accounts for aircraft rotation, propwash and flow separation over time. The horizontal tail also sees downwash from both wings, with more influence from the nearer wing. The [vertical tail](tests/vertical-tail.test.ts) has one rigid rudder with 28° of travel each way. A gust can stall part of the tail independently of the main wing stall warning.
+- Propwash follows actual thrust, airspeed and air density. It reaches the wing roots, the inner part of each flap and the tail. The lower fin gets a stronger stream than the tip. Throttle changes reach these surfaces as the propeller speeds up or slows down.
+- The spiraling slipstream carries air to the right above the propeller shaft. Each fin strip and the rudder sample this sideways flow, which pushes the tail right and yaws the nose left even at zero angle of attack. P-factor adds a separate yaw moment at positive angle of attack. In manual flight, use right rudder at high power and low speed. Assists apply that correction through the rudder alone until you use the pedals or set yaw trim.
+- Each side has one rigid flap, aileron and elevator. Each panel samples the air and applies lift and drag at its moving center. The panel takes up the trailing quarter of the chord, so the solver subtracts that area from the fixed strips. Each wing bar shows the worse airflow condition of the fixed strip and its hinged panel. The [shared hinge settings](src/control-surfaces.ts) give the raised aileron 22° of travel and the lowered one 15°. The [surface tests](tests/control-surfaces.test.ts) check local gusts, control response, pitch damping and propwash across the tail.
 - Ground effect uses each wing section’s height over terrain, water or pavement. The reduction in induced drag follows the height-to-span examples in the [FAA Pilot’s Handbook of Aeronautical Knowledge](https://www.faa.gov/sites/faa.gov/files/2022-03/pilot_handbook.pdf#page=110). Lift and tail downwash changes are tuned approximations for this aircraft. The [ground-effect tests](tests/ground-effect.test.ts) check banked wings, stalls and float at fixed control positions.
 - With assists on, releasing the stick lets trim settle toward a power-dependent flight path through the air. Pitch input freezes trim and full stick reaches the stops. Aileron or rudder input cancels wing leveling, manual rudder overrides coordination, and corrections fade near stall. Shortcuts operate the same controls as the pilot.
 - This fictional aircraft uses tuned aerodynamic curves and an approximate propeller wake. Stall and spin behavior has not been validated against flight-test data. The weather is a repeatable local model. Lighting stays at dusk. The wider world, moving rain cells, nonstandard temperatures and night flying remain in the [MVP plan](MVP-PLAN.md).
@@ -98,12 +102,27 @@ Open [the replay](http://127.0.0.1:4173/benchmark.html) to benchmark the origina
 | [Wet landing](http://127.0.0.1:4173/benchmark.html?scene=approach&quality=balanced&at=reference) | 120 s | Rollout at 101 s with 4 mm of runway water |
 | [Stall and recovery](http://127.0.0.1:4173/benchmark.html?scene=stall&quality=balanced&at=reference) | 12 s | Asymmetric wing separation at 7 s |
 | [River skim](http://127.0.0.1:4173/benchmark.html?scene=skim&quality=balanced&at=reference) | 5 s | Tick 586, one step before the right wheel touches water |
+| [Propwash on grass](http://127.0.0.1:4173/benchmark.html?scene=verge&quality=balanced&at=reference) | 8 s | Watch the verge behind the parked plane as power rises at 1.5 s and falls at 5 s |
+| Crosswind from the east · [Dry](http://127.0.0.1:4173/benchmark.html?scene=east-0&quality=balanced&at=reference) · [50%](http://127.0.0.1:4173/benchmark.html?scene=east-50&quality=balanced&at=reference) · [100%](http://127.0.0.1:4173/benchmark.html?scene=east-100&quality=balanced&at=reference) | 120 s | Left main touches first |
+| Crosswind from the west · [Dry](http://127.0.0.1:4173/benchmark.html?scene=west-0&quality=balanced&at=reference) · [50%](http://127.0.0.1:4173/benchmark.html?scene=west-50&quality=balanced&at=reference) · [100%](http://127.0.0.1:4173/benchmark.html?scene=west-100&quality=balanced&at=reference) | 120 s | Right main touches first |
+
+### Compare the wet approach
+
+Open [West wind in heavy rain](http://127.0.0.1:4173/benchmark.html?scene=west-100&quality=balanced&at=reference) and switch among the six crosswind scenes under **Pine Bend**. The replay keeps your time, camera angle and playback state. Each run starts 3 km out with a 3 m/s crosswind and 1.5 m/s headwind. Each wind direction uses the same controls at all three rain settings.
+
+Use **Capture frame** to compare the fields at 60 s, one loaded main wheel at 100.825 s, all three wheels at 102 s and the slowing aircraft at 106 s. Look for the sky and lamps reflected in broken patches on wet asphalt. The three rain settings give 0, 1 and 4 mm of water. Only the wet runs produce spray.
+
+Frame exports include engine response, shaft power, torque, thrust and local airflow. The `sectionPropwashMps` and separation arrays run from root to tip, left side first for paired surfaces and base to tip for the fin. The `tailSwirlMps` field gives rightward slipstream speed in m/s at each fin strip and the rudder. Each `controlPanels` entry gives lift and drag in newtons, added axial airspeed and the separated fraction. Rudder lift is positive to the left. Wing lift already includes its flap and aileron.
+
+Switch to **Side** to see the low fans from the tire edges. Larger droplets arc outward while the finer mist drifts downwind and thins as it spreads. At 100% rain the Balanced preset draws 12,000 rain streaks around and ahead of the camera, up from 2,265 at 50%. The rain slider still uses the same visibility, water depth and braking curves.
+
+### Replay controls
 
 - Pause and scrub the timeline to inspect a frame. Restart resets the camera and the flight. Space toggles playback when focus is on the scene.
 - Drag to orbit and scroll or pinch to zoom. The camera selector offers Chase and Side views, plus Director for the script. The crosshair resets manual adjustments. Press C to restore the default camera.
 - Choose **Capture frame** to jump to a reference, then reopen it for **Save PNG** and **Export JSON**. The image excludes controls. The JSON includes camera and rendering settings plus the recorded inputs, wind, wing separation, wheel loads and outcome for gameplay. Use `at=reference` or `at=<seconds>` in the URL to load a paused frame. The river test records today's water-impact crash. Water impulse stays `null` until Stage 7.
 - Click the FPS display to change quality or renderer. The live label shows the active backend. The graph plots recent frame intervals. A downward spike means a longer frame.
-- [Prefer WebGPU](http://127.0.0.1:4173/benchmark.html) or [force WebGL 2](http://127.0.0.1:4173/benchmark.html?backend=webgl). The preview shares the game's graphics preference. Comparisons always use a fixed preset and leave that preference intact.
+- [Prefer WebGPU](http://127.0.0.1:4173/benchmark.html) or [force WebGL 2](http://127.0.0.1:4173/benchmark.html?backend=webgl). If WebGPU initialization stays pending for six seconds, the game and preview switch to WebGL 2. The preview shares the game's graphics preference. Comparisons always use a fixed preset and leave that preference intact.
 
 ## Compare renderers
 
@@ -119,12 +138,12 @@ Recorded flights run once in real time per renderer. The scripted approach has t
 | 90 seconds | Real-time baseline with one landing. |
 | 15 minutes | Ten consecutive approaches per backend to reveal sustained slowdowns. |
 
-| Preset | Drawing buffer cap | Pixel ratio cap | Shadow map | Rain streaks |
-|---|---:|---:|---:|---:|
-| Low | 0.65 megapixels | 1× | 512² | 900 |
-| Balanced | 1.05 megapixels | 1.35× | 512² | 1,750 |
-| High | 2.60 megapixels | 2× | 1,024² | 3,700 |
-| Ultra | 4.15 megapixels | 2× | 2,048² | 6,400 |
+| Preset | Drawing buffer cap | Pixel ratio cap | Shadow map | Flight streaks at 100% rain | Scripted streaks |
+|---|---:|---:|---:|---:|---:|
+| Low | 0.65 megapixels | 1× | 512² | 6,400 | 900 |
+| Balanced | 1.05 megapixels | 1.35× | 512² | 12,000 | 1,750 |
+| High | 2.60 megapixels | 2× | 1,024² | 20,000 | 3,700 |
+| Ultra | 4.15 megapixels | 2× | 2,048² | 28,000 | 6,400 |
 
 The presets also change terrain, vegetation, field texture and mountain detail. The drawing buffer respects the screen's pixel ratio up to both caps. Use the exact displayed dimensions for comparisons.
 
