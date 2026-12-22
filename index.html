@@ -1,0 +1,549 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Mill Field to Pine Bend · Flight simulator</title>
+    <meta name="theme-color" content="#131b22" />
+    <link rel="icon" href="/mark.svg" />
+    <link rel="stylesheet" href="/src/game.css" />
+  </head>
+  <body>
+    <main id="game">
+      <div id="sky" aria-label="Third-person view. Drag down to pull up. Right drag to orbit."></div>
+      <div class="shade"></div>
+      <header>
+        <section class="brand">
+          <img src="/mark.svg" width="43" height="43" alt="" />
+          <div>
+            <h1 id="route">Mill Field <span>→</span> Pine Bend</h1>
+            <h1 id="lesson" hidden>Stalls &amp; spins</h1>
+            <div class="meta">
+              <span id="remaining">20.0 km</span><i></i>
+              <span id="runway">RWY 36<i></i></span>
+              <time id="elapsed">0:00</time>
+            </div>
+          </div>
+        </section>
+        <div class="actions">
+          <button
+            type="button"
+            id="help"
+            title="Flight guide and controls (?)"
+            aria-label="Flight guide and controls"
+          >
+            <svg viewBox="0 0 24 24">
+              <circle cx="12" cy="12" r="9" />
+              <path d="M9 9a3 3 0 1 1 4.5 2.6c-1 .6-1.5 1-1.5 2.1M12 17h.01" />
+            </svg>
+          </button>
+          <button id="sound" title="Sound" aria-label="Sound" aria-pressed="false">
+            <svg viewBox="0 0 24 24">
+              <path d="M11 4 5.5 9H2v6h3.5l5.5 5z" />
+              <path id="soundPath" d="m16 10 5 5m0-5-5 5" />
+            </svg>
+          </button>
+          <button id="camera" title="Recenter camera (C)" aria-label="Recenter camera">
+            <svg viewBox="0 0 24 24">
+              <path d="M3 8h4l2-3h6l2 3h4v12H3z" />
+              <circle cx="12" cy="13" r="4" />
+            </svg>
+          </button>
+          <button id="pause" title="Pause and options (P)" aria-label="Pause and options">
+            <svg viewBox="0 0 24 24" class="solid"><path d="M6 4h4v16H6zM14 4h4v16h-4z" /></svg>
+          </button>
+        </div>
+      </header>
+      <section class="compass" aria-label="Heading">
+        <div class="tape"><div id="ticks"></div></div>
+        <b id="heading">360°</b>
+        <div id="bearing" title="Bearing to runway"></div>
+      </section>
+      <aside class="navigation" hidden id="nav"><b id="course"></b><span id="glide"></span></aside>
+      <section class="airdata" aria-label="Wind and wing conditions">
+        <button id="windHud" title="Local wind · Open weather and assists" aria-haspopup="dialog">
+          <svg id="windArrow" aria-hidden="true" viewBox="0 0 20 20">
+            <path d="M10 2v16m-6-6 6 6 6-6" />
+          </svg>
+          <span class="windLabel">Wind</span>
+          <b id="wind">360° 3 kt</b>
+          <span class="airMotion"><b id="verticalWind">0.0</b> m/s</span>
+        </button>
+        <div id="wingHud" role="img" title="Angle of attack and airflow along each wing">
+          <span>AoA <b id="alpha">0.0°</b></span>
+          <div class="panels">
+            L
+            <div id="leftWing"></div>
+            <svg aria-hidden="true" viewBox="0 0 20 20">
+              <path
+                class="solid"
+                d="M10 0c1 0 1.4 1.1 1.4 2.8V7l8 3v2l-8-1.5-.45 5.8 2.4 1.4v1.5L10 18.5l-3.35.7v-1.5l2.4-1.4-.45-5.8-8 1.5v-2l8-3V2.8C8.6 1.1 9 0 10 0Z"
+              />
+            </svg>
+            <div id="rightWing"></div>
+            R
+          </div>
+        </div>
+      </section>
+      <div class="lower">
+        <div class="powerControls">
+          <button id="trims" class="glass" aria-expanded="false" aria-controls="trimPanel">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M3 5h4m4 0h10M3 12h10m4 0h4M3 19h6m4 0h8" />
+              <circle cx="9" cy="5" r="2" />
+              <circle cx="15" cy="12" r="2" />
+              <circle cx="11" cy="19" r="2" />
+            </svg>
+            Trims
+          </button>
+          <output id="trimFeedback" class="glass" hidden></output>
+          <section id="trimPanel" class="glass" aria-label="Flight trim" hidden>
+            <div class="trimHead">
+              <b>Trims</b>
+              <button id="resetTrim" title="Reset all trim (X)">Reset all</button>
+              <button id="closeTrim" aria-label="Close trim controls">
+                <svg viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6" /></svg>
+              </button>
+            </div>
+            <label for="pitchTrim">Pitch</label>
+            <div class="trimScale">
+              ↓
+              <input
+                id="pitchTrim"
+                type="range"
+                min="-100"
+                max="100"
+                step="1"
+                value="0"
+                title="Nose down to nose up"
+              />
+              ↑
+            </div>
+            <button id="pitchCenter" aria-label="Center pitch trim" title="Center pitch trim">
+              <output id="pitchValue" for="pitchTrim">0%</output>
+            </button>
+            <label for="rollTrim">Roll</label>
+            <div class="trimScale">
+              ←
+              <input
+                id="rollTrim"
+                type="range"
+                min="-100"
+                max="100"
+                step="1"
+                value="0"
+                title="Roll left to roll right"
+              />
+              →
+            </div>
+            <button id="rollCenter" aria-label="Center roll trim" title="Center roll trim">
+              <output id="rollValue" for="rollTrim">0%</output>
+            </button>
+            <label for="yawTrim">Yaw</label>
+            <div class="trimScale">
+              ←
+              <input
+                id="yawTrim"
+                type="range"
+                min="-100"
+                max="100"
+                step="1"
+                value="0"
+                title="Yaw left to yaw right"
+              />
+              →
+            </div>
+            <button id="yawCenter" aria-label="Center yaw trim" title="Center yaw trim">
+              <output id="yawValue" for="yawTrim">0%</output>
+            </button>
+          </section>
+          <section
+            id="power"
+            class="glass"
+            aria-label="Drag vertically for throttle and horizontally for rudder"
+          >
+            <label>Power</label>
+            <div class="read"><b id="percent">0</b><small>%</small></div>
+            <div
+              id="rail"
+              role="slider"
+              tabindex="0"
+              aria-label="Throttle"
+              aria-valuemin="0"
+              aria-valuemax="100"
+              aria-valuenow="0"
+              aria-orientation="vertical"
+            >
+              <div id="level"></div>
+              <div id="handle"></div>
+            </div>
+            <div class="engine"><strong id="rpm">740</strong> RPM</div>
+            <div class="yaw"><span>‹</span><span>Yaw</span><span>›</span><i id="pedal"></i></div>
+          </section>
+        </div>
+        <div class="center">
+          <div id="cue" class="glass">
+            <span id="phase">Takeoff</span><span id="hint">Pull gently at 55 kt</span>
+            <button id="assist" hidden></button>
+          </div>
+          <section class="instruments" aria-label="Flight instruments">
+            <div><label>Airspeed</label><strong id="ias">0</strong> kt</div>
+            <div><label id="altLabel">Altitude</label><strong id="alt">0</strong> ft</div>
+            <div><label>Vertical</label><strong id="vs">0</strong> <span class="fpm">ft/min</span></div>
+            <div><label>Fuel</label><strong id="fuel">100</strong> %</div>
+          </section>
+          <div class="deck glass">
+            <button id="flaps" title="Cycle flaps (F or Shift+F)">
+              <svg viewBox="0 0 24 24">
+                <path d="M3 9h10v4H3a2 2 0 0 1 0-4Zm13 3 6 4-2.5 3L14 15" />
+                <path d="M17 6h4v4" />
+              </svg>
+              <span>Flaps <b id="degrees">15°</b></span>
+            </button>
+            <button id="gear" title="Toggle landing gear (G)">
+              <svg viewBox="0 0 24 24">
+                <path d="M5 4h14m-7 0v8m-5 0h10m-10 0v2m10-2v2" />
+                <rect x="5" y="14" width="4" height="7" rx="1.8" />
+                <rect x="15" y="14" width="4" height="7" rx="1.8" />
+              </svg>
+              <span>Gear <b id="lock">Down</b></span>
+            </button>
+            <button id="spoilers" title="Toggle spoilers (B)">
+              <svg viewBox="0 0 24 24"><path d="M3 14h18v4H3a2 2 0 0 1 0-4Zm7-1 9-8 2 3-6 5" /></svg>
+              <span>Spoilers <b id="spoilerState">Off</b></span>
+            </button>
+            <button id="brake" title="Hold brakes (Space)">
+              <svg viewBox="0 0 24 24">
+                <circle cx="12" cy="12" r="7" />
+                <path d="M4 5a11 11 0 0 0 0 14M20 5a11 11 0 0 1 0 14M12 9v3m0 3h.01" />
+              </svg>
+              <span>Brake <b id="brakeState">Hold</b></span>
+            </button>
+          </div>
+        </div>
+        <section class="right">
+          <button
+            id="mode"
+            class="glass"
+            title="Toggle flight assists (H)"
+            aria-label="Flight assists"
+            aria-keyshortcuts="H"
+            aria-pressed="true"
+          >
+            Assisted
+          </button>
+          <div
+            id="stick"
+            aria-label="Flight stick. Pull down to raise the nose. Move left and right to bank."
+          >
+            <div class="horizon" id="horizon"></div>
+            <div id="knob"></div>
+          </div>
+          <div id="bank">Bank 0°</div>
+        </section>
+      </div>
+      <div id="floating" hidden><i></i></div>
+      <div id="notice" role="status" hidden></div>
+      <div id="load">
+        <img src="/mark.svg" alt="" width="52" height="52" /><span>Preparing the valley…</span
+        ><button id="recover" hidden>Reload flight</button>
+      </div>
+    </main>
+    <dialog id="menu">
+      <div class="sheet">
+        <div class="eyebrow" id="kicker">Mill Field → Pine Bend</div>
+        <h2 id="title">Flight paused</h2>
+        <p id="detail"></p>
+        <div id="report"></div>
+        <button id="resume" class="primary">Resume flight</button>
+        <div class="row">
+          <button id="restart">Restart takeoff</button>
+          <button id="practice">Practice approach</button>
+          <button id="stalls">Practice stalls &amp; spins <span>At altitude</span></button>
+        </div>
+        <details id="conditions">
+          <summary>Weather &amp; assists <span id="weatherSummary">Steady · On</span></summary>
+          <label class="setting"
+            >Weather
+            <select id="weather" aria-describedby="weatherNote">
+              <option value="steady">Steady</option>
+              <option value="valley">Valley winds</option>
+              <option value="microburst">Microburst</option>
+            </select>
+          </label>
+          <p id="weatherNote"></p>
+          <label class="setting windSetting"
+            >Base wind
+            <input id="windSpeed" type="range" min="0" max="30" step="1" value="3" />
+            <output id="speedValue" for="windSpeed">3 kt</output>
+          </label>
+          <label class="setting windSetting"
+            >Wind from
+            <input id="windFrom" type="range" min="5" max="360" step="5" value="360" />
+            <output id="directionValue" for="windFrom">360° N</output>
+          </label>
+          <label class="setting windSetting"
+            >Gusts
+            <input id="gusts" type="range" min="0" max="100" step="1" value="0" />
+            <output id="gustsValue" for="gusts">0%</output>
+          </label>
+          <label class="setting windSetting"
+            >Turbulence
+            <input id="turbulence" type="range" min="0" max="100" step="1" value="0" />
+            <output id="turbulenceValue" for="turbulence">0%</output>
+          </label>
+          <p>
+            Add gusts for changes in wind speed and direction, or turbulence for short, uneven bumps.
+          </p>
+          <label class="setting windSetting"
+            >Rain
+            <input
+              id="rain"
+              type="range"
+              min="0"
+              max="100"
+              step="1"
+              value="0"
+              aria-describedby="rainNote"
+            />
+            <output id="rainValue" for="rain">Off</output>
+          </label>
+          <p id="rainNote"><span id="rainConditions"></span><span id="rainEffect"></span></p>
+          <label class="setting"
+            >Flight assists
+            <input type="checkbox" id="assists" checked aria-describedby="assistNote" />
+          </label>
+          <p id="assistNote">
+            Auto-trim and wings level with the stick centered. Rudder input overrides turn coordination.
+          </p>
+          <button id="apply" class="primary">Apply &amp; resume</button>
+        </details>
+        <details id="graphics">
+          <summary>Graphics <span id="graphicsSummary"></span></summary>
+          <div
+            class="graphicsModes"
+            role="radiogroup"
+            aria-label="Graphics quality"
+            aria-describedby="graphicsHint"
+          >
+            <label><input type="radio" name="quality" value="auto" />Auto</label>
+            <label><input type="radio" name="quality" value="low" />Low</label>
+            <label><input type="radio" name="quality" value="balanced" />Balanced</label>
+            <label><input type="radio" name="quality" value="high" />High</label>
+            <label><input type="radio" name="quality" value="ultra" />Ultra</label>
+          </div>
+          <p id="graphicsHint" aria-live="polite"></p>
+          <button id="applyGraphics" class="primary" hidden>Apply &amp; resume</button>
+          <p><b id="diagnostics"></b><br /><span id="graphicsDetail"></span></p>
+          <div class="graphicsLinks">
+            <a href="./benchmark.html" target="_blank" rel="noopener">Benchmark &amp; captures ↗</a>
+            <button id="graphicsReport">Export JSON</button>
+          </div>
+        </details>
+        <details id="flightData">
+          <summary>Flight data <span id="powerSummary"></span></summary>
+          <dl>
+            <dt>Altitude above sea level</dt>
+            <dd id="msl"></dd>
+            <dt>Outside air</dt>
+            <dd id="atmosphere"></dd>
+            <dt>Visibility (est.)</dt>
+            <dd id="visibility"></dd>
+            <dt>Runway</dt>
+            <dd id="runwaySurface"></dd>
+            <dt>Indicated / true airspeed</dt>
+            <dd id="airspeeds"></dd>
+            <dt>Groundspeed</dt>
+            <dd id="groundspeed"></dd>
+            <dt>Engine output</dt>
+            <dd id="shaft"></dd>
+            <dt>Fuel flow</dt>
+            <dd id="fuelFlow"></dd>
+            <dt>Fuel per 100 km over ground</dt>
+            <dd id="consumption"></dd>
+          </dl>
+          <table>
+            <caption>
+              Landing gear
+            </caption>
+            <thead>
+              <tr>
+                <th>Wheel</th>
+                <th>Left</th>
+                <th>Right</th>
+                <th>Nose</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr id="travel">
+                <th>Travel (mm)</th>
+                <td></td>
+                <td></td>
+                <td></td>
+              </tr>
+              <tr id="peakTravel">
+                <th>Peak (mm)</th>
+                <td></td>
+                <td></td>
+                <td></td>
+              </tr>
+              <tr id="wheelSpeed">
+                <th>RPM</th>
+                <td></td>
+                <td></td>
+                <td></td>
+              </tr>
+              <tr id="wheelSlip">
+                <th>Wheel slip</th>
+                <td></td>
+                <td></td>
+                <td></td>
+              </tr>
+              <tr id="waterLift">
+                <th>Water lift</th>
+                <td></td>
+                <td></td>
+                <td></td>
+              </tr>
+            </tbody>
+          </table>
+          <dl>
+            <dt>Distance skidding</dt>
+            <dd id="skidDistance"></dd>
+            <dt>Distance aquaplaning</dt>
+            <dd id="aquaplaneDistance"></dd>
+            <dt>Landing roll</dt>
+            <dd id="rolloutDistance"></dd>
+          </dl>
+          <p>
+            Travel shows how far each strut has compressed out of 160 mm. A locked wheel shows 100% slip.
+            Water lift shows how much of each wheel’s load the water supports. At 100% the tire has no
+            grip.
+          </p>
+        </details>
+        <details id="guide">
+          <summary>How to fly</summary>
+          <ol>
+            <li>
+              Use <b>Full power</b>. At <b>55 kt</b>, pull gently until the nose rises, then release as
+              the plane climbs. Select <b>Clean up</b> near 75 ft to raise the gear and retract the
+              flaps.
+            </li>
+            <li>
+              Keep full power to <b>1,200 ft</b>. Select <b>Cruise</b> for 65% power and follow the
+              orange bearing marker on the compass.
+            </li>
+            <li>
+              Near <b>7 km</b>, select <b>Configure</b> for landing. Aim for 60–70 kt and correct the
+              descent with short pitch inputs.
+            </li>
+            <li>
+              Cut power at <b>7 ft</b>. At <b>3 ft</b>, tap back gently for about half a second. After
+              touchdown, raise spoilers and brake until stopped.
+            </li>
+          </ol>
+          <h3>Wind and wing display</h3>
+          <p>
+            The wind reading gives the direction the air comes from. The arrow shows where it flows
+            relative to the nose. The signed value in m/s shows rising or sinking air. Tap it to adjust
+            conditions.
+          </p>
+          <p>
+            <b>Rain</b> shortens visibility and increases stopping distance. In standing water the tires
+            can aquaplane even without braking. If <b>Aquaplaning</b> appears during rollout, ease off
+            the brakes until grip returns. Check your landing roll in <b>Flight data</b>.
+          </p>
+          <p>
+            <b>AoA</b> is angle of attack. Each wing has six sections, with the roots next to the
+            airplane symbol. Amber means a section is near stall. Red shows stalled sections, with taller
+            bars as more airflow separates.
+          </p>
+          <p>
+            Choose <b>Practice stalls &amp; spins</b> to start high above the valley. Select <b>Idle</b>,
+            hold the stick back, then add rudder as the wing bars light up. In a spin, keep ailerons
+            centered and follow the rudder cue. Ease off the pull for a positive stall or ease off the
+            push for a negative stall. Once rotation stops, center the rudder and roll upright before
+            pulling out.
+          </p>
+          <h3>Flight controls</h3>
+          <p>
+            Tap <b>Assisted</b> above the stick or press <b>H</b> for manual flight. Tap <b>Manual</b> or
+            press <b>H</b> again to restore auto-trim, wing leveling and coordinated turns. In manual
+            flight the stick directly controls the surfaces. Centering it leaves the plane free to
+            respond to airspeed and airflow.
+          </p>
+          <p>
+            Open <b>Trims</b> above the throttle to fine-tune pitch, roll and yaw in flight. Positive
+            trim raises the nose or turns the plane right. Manual trim replaces assistance on that axis
+            until you return it to zero. Tap a percentage to center its axis, or <b>Reset all</b> to
+            center all three. Each flight starts with zero manual trim.
+          </p>
+          <p>
+            Hold <b>Ctrl</b> or <b>T</b> and use the flight keys to trim. Each tap changes trim by 1%.
+            Hold to repeat.
+          </p>
+          <p>
+            Left-drag the scene or use the right stick to fly. By default, pulling down raises the nose.
+            Tap the arrows or A/D for corrections. Hold for full travel, or use Shift for an immediate
+            full input. Drag the power lever vertically for throttle and sideways for rudder. Slide below
+            idle to brake.
+          </p>
+          <p>
+            Braking and turning share tire grip. If <b>Skid</b> lights up, ease off the brakes and
+            straighten out. Open <b>Flight data</b> to check engine power, fuel use and wheel slip.
+          </p>
+          <p>
+            Orbit with right-drag or a finger on the view. Pinch or Shift-scroll to zoom. Tap the camera
+            to recenter.
+          </p>
+          <dl>
+            <dt>Pitch and bank</dt>
+            <dd>Arrow keys</dd>
+            <dt>Instant full travel</dt>
+            <dd>Shift + arrows or A/D</dd>
+            <dt>Toggle flight assists</dt>
+            <dd>H</dd>
+            <dt>Pitch and roll trim</dt>
+            <dd>Ctrl or T + arrows</dd>
+            <dt>Yaw trim</dt>
+            <dd>Ctrl or T + A/D</dd>
+            <dt>Reset all trim</dt>
+            <dd>X</dd>
+            <dt>Throttle</dt>
+            <dd>W / S or scroll</dd>
+            <dt>Full / idle</dt>
+            <dd>1 / 0</dd>
+            <dt>Rudder and steering</dt>
+            <dd>A / D</dd>
+            <dt>Flaps</dt>
+            <dd>F / Shift F</dd>
+            <dt>Gear / spoilers</dt>
+            <dd>G / B</dd>
+            <dt>Wheel brakes</dt>
+            <dd>Hold Space</dd>
+            <dt>Reset view / pause</dt>
+            <dd>C / P</dd>
+          </dl>
+        </details>
+        <details>
+          <summary>Flight options</summary>
+          <label class="setting"
+            >Fuel on restart<select id="quantity">
+              <option value="1">100%</option>
+              <option value=".5">50%</option>
+              <option value=".25">25%</option>
+              <option value=".05">5%</option>
+              <option value=".01">1%</option>
+            </select></label
+          >
+          <label class="setting">Reverse pitch <input type="checkbox" id="reverse" /></label>
+          <label class="setting"
+            >Stick sensitivity<input type="range" id="sensitivity" min="60" max="145" value="100"
+          /></label>
+          <button id="fullscreen">Full screen</button>
+        </details>
+      </div>
+    </dialog>
+    <script type="module" src="/src/game.ts"></script>
+  </body>
+</html>

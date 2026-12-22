@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Pine Bend · Flight benchmark</title>
+    <meta name="theme-color" content="#111820" />
+    <link rel="icon" href="/mark.svg" />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <main id="app">
+      <div
+        id="sky"
+        aria-label="Scripted 3D approach to Pine Bend. Drag to orbit, pinch or scroll to zoom."
+      ></div>
+      <div class="shade"></div>
+      <header>
+        <div class="brand">
+          <img alt="" src="/mark.svg" width="48" height="48" />
+          <div>
+            <h1>
+              <a style="color: inherit; text-decoration: none" href="./" title="Fly from Mill Field"
+                >Pine Bend</a
+              >
+            </h1>
+            <div class="sub">
+              <select
+                id="scene"
+                aria-label="Replay scene"
+                title="Choose scripted or playable flight"
+              ></select>
+              <svg class="icon" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></svg>
+            </div>
+          </div>
+        </div>
+        <div class="cluster">
+          <button class="glass perf" id="perf" title="Renderer and quality" aria-haspopup="dialog">
+            <svg class="spark" viewBox="0 0 62 25"><path id="spark" d="M0 17H62" /></svg>
+            <span><b id="fps">–</b> FPS</span>
+            <span class="separator"></span><span id="backend">Auto</span>
+            <svg class="icon" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></svg>
+          </button>
+          <button class="glass round" id="full" title="Full screen" aria-label="Full screen">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5" /></svg>
+          </button>
+        </div>
+      </header>
+      <div id="toast" hidden role="status"></div>
+      <div class="lower">
+        <div class="row">
+          <div class="instruments">
+            <div>
+              <label>Airspeed</label>
+              <div><strong id="speed">–</strong> kt</div>
+            </div>
+            <div>
+              <label>Height</label>
+              <div><strong id="height">–</strong> ft</div>
+            </div>
+            <div>
+              <label id="distanceLabel">To runway</label>
+              <div><strong id="distance">–</strong> <span id="distUnit">km</span></div>
+            </div>
+          </div>
+          <div class="cluster">
+            <button class="glass round" id="capture" title="Capture frame" aria-label="Capture frame">
+              <svg class="icon" viewBox="0 0 24 24">
+                <path
+                  d="M4 6h4l1.5-2h5L16 6h4a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Z"
+                />
+                <circle cx="12" cy="13" r="4" />
+              </svg>
+            </button>
+            <button class="glass round" hidden id="reset" title="Reset camera" aria-label="Reset camera">
+              <svg viewBox="0 0 24 24" class="icon">
+                <circle cx="12" cy="12" r="7" />
+                <path d="M12 2v5m0 10v5M2 12h5m10 0h5" />
+              </svg>
+            </button>
+            <div class="glass view" id="views">
+              <svg viewBox="0 0 24 24" class="icon">
+                <rect x="2" y="6" width="13.5" height="12" rx="2.3" />
+                <path d="m15.5 10 6-3v10l-6-3" />
+              </svg>
+              <span id="cameraName">Director</span>
+              <svg viewBox="0 0 24 24" class="icon down"><path d="m6 9 6 6 6-6" /></svg>
+              <select id="camera" aria-label="Camera view">
+                <option>Director</option>
+                <option>Chase</option>
+                <option>Side</option>
+              </select>
+            </div>
+          </div>
+        </div>
+        <section class="deck glass" aria-label="Replay controls">
+          <div class="playback">
+            <button id="play" aria-label="Pause" title="Pause (Space)">
+              <svg viewBox="0 0 24 24" class="icon solid">
+                <path id="playIcon" d="M5 4h5v16H5zm9 0h5v16h-5z" />
+              </svg>
+            </button>
+            <button id="restart" aria-label="Restart" title="Restart">
+              <svg class="icon" viewBox="0 0 24 24">
+                <path d="M3.8 10a8.5 8.5 0 1 1 1.7 7.4M3.5 4v6h6" />
+              </svg>
+            </button>
+          </div>
+          <div class="track">
+            <span id="clock">0:00</span>
+            <input
+              aria-label="Approach timeline"
+              id="seek"
+              type="range"
+              min="0"
+              max="90"
+              step=".05"
+              value="0"
+            />
+            <span id="length">1:30</span>
+          </div>
+          <div id="passText" hidden></div>
+          <button id="benchmark" class="primary">
+            <svg class="icon" viewBox="0 0 24 24">
+              <path d="M3 18a10 10 0 1 1 18 0H3Zm9-4 4-5" />
+              <circle cx="12" cy="14" r="1" /></svg
+            ><span>Benchmark</span>
+          </button>
+          <button id="cancel" hidden>Stop</button>
+        </section>
+      </div>
+      <div id="loader">
+        <img src="/mark.svg" width="56" alt="" /><span id="loading">Preparing Pine Bend…</span
+        ><button class="primary" id="recover" hidden>Try WebGL 2</button>
+      </div>
+      <dialog id="panel" aria-labelledby="panelTitle">
+        <div class="dialogTop">
+          <h2 id="panelTitle">Benchmark</h2>
+          <button id="close" aria-label="Close">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6" /></svg>
+          </button>
+        </div>
+        <div id="form">
+          <label class="field"
+            ><span id="apiLabel">Renderer</span
+            ><select id="api"></select
+          ></label>
+          <label class="field">Quality<select id="preset"></select></label>
+          <label class="field" id="durationField"
+            >Per renderer<select id="duration">
+              <option value="15">15s · Quick scan</option>
+              <option value="90" selected>90s · Full approach</option>
+              <option value="900">15 min · Sustained</option>
+            </select></label
+          >
+          <div class="note" id="hint"></div>
+          <div class="actions">
+            <button id="previous" hidden>Last results</button
+            ><button id="go" class="primary">Run comparison</button>
+          </div>
+        </div>
+        <div id="framePanel" hidden>
+          <p class="note" id="frameSpec"></p>
+          <div id="referenceTimes" aria-label="Reference frames"></div>
+          <p class="note" id="frameDetails"></p>
+          <div class="actions">
+            <button id="frameData">Export JSON</button>
+            <button class="primary" id="frameImage">Save PNG</button>
+          </div>
+        </div>
+        <div id="results" hidden>
+          <div class="note" id="specs"></div>
+          <table>
+            <thead id="head"></thead>
+            <tbody id="rows"></tbody>
+          </table>
+          <div class="note" id="explain"></div>
+          <div class="actions">
+            <button id="download">Export JSON</button><button class="primary" id="again">New run</button>
+          </div>
+        </div>
+      </dialog>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
