@@ -1,7 +1,7 @@
 import { Euler, Quaternion, Vector3 } from 'three'
 import { clamp, ease } from './flight.ts'
 import { collapseDepth, LandingGear, wheelPoints } from './gear.ts'
-import { Aerodynamics } from './aerodynamics.ts'
+import { Aerodynamics, propwashSpeed, staticRpm } from './aerodynamics.ts'
 import { densityAt, seaLevel, temperatureAt } from './atmosphere.ts'
 import type { Axis } from './pilot.ts'
 import { Weather } from './weather.ts'
@@ -16,7 +16,12 @@ export const FT = 3.28084
 export const DEG = 180 / Math.PI
 const gravity = 9.81
 const ratedTorque = 440 // N·m, about 115 kW peak near 2,500 RPM
+const shaftInertia = 1.5 // kg m², combined propeller and direct-drive engine
+const rpmToRad = Math.PI / 30
+const throttleLag = 0.25 // seconds, approximate manifold filling time
 const approachAngle = 0.05
+const thrustAt = (ratio: number, shaft: number, advance: number) =>
+  ratio * (2800 * shaft - 1880 * advance)
 // Fractions of full surface travel at the trim stops. Taper toward each
 // stop so either extreme of pilot stick/pedal travel always wins.
 const trimRange = { pitch: 0.32, roll: 0.2, yaw: 0.22 }
@@ -97,6 +102,16 @@ export class FlightSim {
   private readonly totalMoment = new Vector3()
   readonly aero = new Aerodynamics()
   readonly sections = this.aero.sections
+  readonly wingLoads = this.aero.wingLoads
+  get propwash() {
+    // Preview the parked engine without consuming fuel or advancing a tick.
+    if (this.time || !this.grounded) return this.aero.propwash
+    const forward = this.localWind.z
+    const density = this.density
+    const shaft = (this.surfaces.rpm / staticRpm) ** 2
+    const advance = (Math.max(0, forward) / 56) ** 2
+    return propwashSpeed(forward, density, thrustAt(density / seaLevel, shaft, advance))
+  }
   readonly weather = new Weather()
   readonly localWind = new Vector3(0, 0, 1.5)
   assists = true
@@ -106,8 +121,14 @@ export class FlightSim {
   private spinDuration = 0
   spinDirection = 0
   verticalTurn = 0
+  engineThrottle = 0
   driveTorque = 0
   powerKW = 0
+  thrust = 0
+  get propellerMomentum() {
+    // Magnitude in N·m·s, including when windmilling without combustion.
+    return shaftInertia * this.surfaces.rpm * rpmToRad
+  }
   alpha = 0
   beta = 0
   readonly trim = { pitch: 0, roll: 0, yaw: 0 }
@@ -203,7 +224,12 @@ export class FlightSim {
     this.autoElevator = this.pitchTrim
     const ratio = this.density / seaLevel
     if (this.airborne) this.ias = this.airspeed * Math.sqrt(ratio) * KT
-    this.updateEngine(ratio)
+    this.engineThrottle = this.running ? this.input.throttle : 0
+    this.local
+      .copy(this.velocity)
+      .sub(this.wind)
+      .applyQuaternion(this.inverse.copy(this.orientation).invert())
+    this.updateEngine(ratio, -this.local.z, 0)
   }
 
   setTrim(axis: Axis, value: number) {
@@ -220,35 +246,32 @@ export class FlightSim {
     return true
   }
 
-  private updateEngine(ratio: number) {
-    const rpm = this.surfaces.rpm
-    const throttle = this.input.throttle
+  private updateEngine(ratio: number, forward: number, dt: number) {
+    const s = this.surfaces
+    const running = this.running
+    if (!running) this.engineThrottle = 0
+    else
+      this.engineThrottle += (this.input.throttle - this.engineThrottle) * -Math.expm1(-dt / throttleLag)
+    const throttle = this.engineThrottle
     // Naturally aspirated full-throttle power lapse at fixed RPM. Apply
     // the same fractional loss at part throttle as a game approximation.
     // https://society-of-flight-test-engineers.github.io/quarto-handbook/10-reciprocating-engines.html
     const available = Math.max(0, 1.1324 * ratio - 0.1324)
-    const torqueCurve = (0.108 + 0.892 * throttle) * (1 - 0.24 * ease((rpm - 2470) / 410))
-    this.driveTorque = this.running ? ratedTorque * torqueCurve * available : 0
-    this.powerKW = this.driveTorque * rpm * (Math.PI / 30000)
+    const torqueCurve = (0.108 + 0.892 * throttle) * (1 - 0.24 * ease((s.rpm - 2470) / 410))
+    this.driveTorque = running ? ratedTorque * torqueCurve * available : 0
+    // Fixed-pitch propeller. A negative load lets the airflow turn the
+    // shaft after cutoff. Use the same inertia for spin-up and precession.
+    const advance = (Math.max(0, forward) / 56) ** 2
+    const load = ratedTorque * ratio * ((s.rpm / staticRpm) ** 2 - 0.38 * advance)
+    const acceleration = (this.driveTorque - load) / shaftInertia
+    s.rpm = this.damage ? 0 : clamp(s.rpm + (dt * acceleration) / rpmToRad, 0, 2950)
+    this.thrust = thrustAt(ratio, (s.rpm / staticRpm) ** 2, advance)
+    this.powerKW = (this.driveTorque * s.rpm * rpmToRad) / 1000
     // Automatic mixture. Tune idle plus specific consumption (kg/kWh)
     // for ~24 kg/h cruise and richer operation at high throttle.
     const consumption = 0.31 + 0.015 * ease((throttle - 0.75) / 0.25)
-    this.flow = this.running ? 1.5 * ratio + consumption * this.powerKW : 0
-  }
-
-  // Approximate propeller curves in squared normalized shaft speed and
-  // advance speed. Inertia makes RPM lag, including at cutoff / windmill.
-  private power(density: number, forward: number) {
-    const s = this.surfaces,
-      ratio = density / seaLevel
-    const shaft = (s.rpm / 2250) ** 2,
-      advance = (Math.max(0, forward) / 56) ** 2
-    this.updateEngine(ratio)
-    const torque = this.driveTorque / ratedTorque
-    const load = ratio * (shaft - 0.38 * advance)
-    s.rpm = this.damage ? 0 : clamp(s.rpm + DT * 2850 * (torque - load), 0, 2950)
-    this.fuel = Math.max(0, this.fuel - (this.flow * DT) / 3600)
-    return ratio * (2800 * shaft - 1880 * advance)
+    this.flow = running ? 1.5 * ratio + consumption * this.powerKW : 0
+    this.fuel = Math.max(0, this.fuel - (this.flow * dt) / 3600)
   }
 
   // Surface deflection is the pilot's command. Trim is a limited bias,
@@ -276,7 +299,7 @@ export class FlightSim {
       this.lateralTrim = 0
     } else {
       const landing = clamp(2 * s.flaps - 1) * s.gear
-      const power = this.running ? i.throttle : 0
+      const power = this.engineThrottle
       const climb =
         0.103 * ease((power - 0.67) / 0.33) * (1 - 0.32 * s.flaps) * ease((this.ias - 50) / 15)
       // Keep the approach descent reference at approach power with the
@@ -356,22 +379,27 @@ export class FlightSim {
         const level = trim.roll ? 0 : clamp(bankError * 0.95 - 0.15 * this.rollRate, -0.34, 0.34)
         rollBias = (level + torqueTrim + this.lateralTrim) * levelHelp
       }
-      // Air-relative sideslip includes the crosswind while rolling. Feeding
-      // that into turn coordination steers the plane into wind on the runway.
-      if (!this.grounded && !manualYaw && !trim.yaw) {
-        const asymmetry = Math.max(0, thrust) * 0.36 * Math.sin(this.alpha)
-        const yawTrim = asymmetry / Math.max(900, 2.66 * this.aero.rudderPressure)
-        const coordinated = (gravity * Math.sin(this.bank)) / Math.max(18, this.airspeed)
-        yawBias =
-          (yawTrim +
-            clamp(
-              (17 * coordinated) / Math.max(20, this.airspeed) +
-                1.6 * this.beta +
-                0.25 * (coordinated - this.yawRate),
-              -0.32,
-              0.32,
-            )) *
-          levelHelp
+      if (!manualYaw && !trim.yaw) {
+        const authority = Math.max(900, this.aero.rudderPower)
+        if (this.grounded) {
+          // Counter the spiraling slipstream on the takeoff roll. Coordinating
+          // on sideslip here would also steer the plane into a crosswind.
+          yawBias = (this.aero.swirlYaw / authority) * availability
+        } else {
+          const asymmetry = Math.max(0, thrust) * 0.36 * Math.sin(this.alpha)
+          const yawTrim = (this.aero.swirlYaw + asymmetry) / authority
+          const coordinated = (gravity * Math.sin(this.bank)) / Math.max(18, this.airspeed)
+          yawBias =
+            (yawTrim +
+              clamp(
+                (17 * coordinated) / Math.max(20, this.airspeed) +
+                  1.6 * this.beta +
+                  0.25 * (coordinated - this.yawRate),
+                -0.32,
+                0.32,
+              )) *
+            levelHelp
+        }
       }
     }
     s.elevator = move(s.elevator, clamp(trimmed('pitch', i.pitch, trim.pitch) + pitchBias, -1, 1), 2.3)
@@ -434,9 +462,9 @@ export class FlightSim {
     this.ias = V * Math.sqrt(density / seaLevel) * KT
     this.alpha = Math.atan2(-this.local.y, forward)
     this.beta = Math.atan2(this.local.x, Math.hypot(this.local.y, forward))
-    const thrust = this.power(density, forward)
-    this.controls(thrust)
-    this.aero.evaluate(this, this.inverse, this.local, density, thrust, DT)
+    this.updateEngine(density / seaLevel, forward, DT)
+    this.controls(this.thrust)
+    this.aero.evaluate(this, this.inverse, this.local, density, this.thrust, DT)
     this.stall = !this.grounded && this.aero.stalledArea >= 0.13
     if (this.stall) this.lastStall = this.time
     this.warning = !this.grounded && (this.stall || this.aero.margin < 0.043)
@@ -618,7 +646,12 @@ export class FlightSim {
 export class FlightClock {
   private remainder = 0
   fast = false
-  advance(elapsed: number, sim: FlightSim, readControls: (dt: number) => void) {
+  advance(
+    elapsed: number,
+    sim: FlightSim,
+    readControls: (dt: number) => void,
+    onStep?: (sim: FlightSim) => void,
+  ) {
     this.remainder += elapsed
     while (!sim.end) {
       if (this.fast && !sim.canSkip) this.fast = false
@@ -627,6 +660,7 @@ export class FlightClock {
       this.remainder -= cost
       readControls(DT)
       sim.step()
+      onStep?.(sim)
     }
   }
 }

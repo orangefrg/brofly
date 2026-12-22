@@ -6,6 +6,30 @@ import { Weather, planingDepthMm, visibilityKm, type WeatherMode } from '../src/
 
 const ambient = new Vector3(0, 0, 1.5)
 
+test('local environment matches solver wind and blends lighting through 80% rain', () => {
+  const field = new Weather()
+  field.mode = 'valley'
+  field.gusts = 0.6
+  const wind = field.sample(0, 90, 1500, 45, ambient, new Vector3())
+  const read = (rain: number) => {
+    field.rain = rain
+    const sample = field.sampleEnvironment(0, 90, 1500, 45, ambient)
+    assert.deepEqual(sample.wind, wind)
+    assert.equal(sample.waterMm, field.waterMm)
+    assert.equal(sample.visibilityKm, visibilityKm(rain))
+    assert.ok(sample.humidity > 0 && sample.humidity <= 1)
+    return sample
+  }
+  const dry = read(0)
+  const wet = read(1)
+  assert.ok(wet.direct < dry.direct && wet.ambient > dry.ambient && wet.humidity > dry.humidity)
+  const before = read(0.7999)
+  const after = read(0.8001)
+  for (const key of ['direct', 'ambient', 'cover', 'exposure'] as const) {
+    assert.ok(Math.abs(before[key] - after[key]) < 0.001)
+  }
+})
+
 test('rain shortens visibility and deepens runway water independently of each wind preset', () => {
   const field = new Weather()
   field.gusts = 0.3

@@ -1,5 +1,6 @@
 import * as THREE from 'three/webgpu'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
+import { panelAngle, panelSpan, rudderTravel } from './control-surfaces.ts'
 import { travel as stroke, wheelPoints, wheelRadius } from './gear.ts'
 
 // Piston tourer. Local origin near the CG, meters, +Y up, -Z forward.
@@ -269,7 +270,7 @@ export type AircraftControls = {
 
 type WheelMotion = { compression: number; angle: number; steering: number }
 
-export function createAircraft() {
+export function createAircraft(playable = false) {
   const root = new THREE.Group()
   root.name = 'N62PB'
   const paint = new THREE.MeshStandardMaterial({ map: livery(), roughness: 0.29, metalness: 0.1 })
@@ -417,14 +418,15 @@ export function createAircraft() {
     pane((v) => [0.897 - 0.022 * v, 1.567 - 0.506 * v * v, 1.11 * v])
     rod([side * 0.7, 0.31, -0.049], [side * 0.7, 0.31, 0.064], 0.013, '#acb2b9')
     // Segments along the wing separate the flaps, ailerons and tip caps.
+    const { flap, aileron, elevator } = panelSpan
     const segments: [number, number][] = [
-      [0, 0.076],
-      [0.944, 1],
+      [0, flap[0]],
+      [aileron[1], 1],
     ]
-    panel('wing', side, 0.076, 0.57, 16, 'Flap', (c) => side * 30 * c.flaps)
-    // The raised aileron travels further to limit adverse yaw.
-    panel('wing', side, 0.57, 0.944, 12, 'Aileron', (c) => -c.aileron * (side * c.aileron > 0 ? 22 : 15))
-    panel('tail', side, 0, 1, 24, 'Elevator', (c) => -side * 24 * c.elevator)
+    // The mesh hinge axes point outboard, so their signs differ across the fuselage.
+    panel('wing', side, ...flap, 16, 'Flap', (c) => side * panelAngle('flap', side, c))
+    panel('wing', side, ...aileron, 12, 'Aileron', (c) => side * panelAngle('aileron', side, c))
+    panel('tail', side, ...elevator, 24, 'Elevator', (c) => side * panelAngle('elevator', side, c))
     for (const face of sides) {
       const mat = side * face < 0 ? portWing : starboardWing
       for (const [i, j] of segments) {
@@ -453,9 +455,9 @@ export function createAircraft() {
       )
     }
     lockedSkins.push(surface(26, 18, (u, v) => foil('fin', 1, side, u, v * v), side < 0, fin))
-    for (const u of [0.076, 0.57, 0.944]) {
+    for (const u of [flap[0], flap[1], aileron[1]]) {
       const p = foil('wing', side, 1, u, 0.75)
-      const q = foil('wing', side, 1, u, 0.998, u < 0.944)
+      const q = foil('wing', side, 1, u, 0.998, u < aileron[1])
       rod(p, q, 0.008, navy, 0.008, lockedFittings)
     }
     // Wing-root fillet, pitot, vents and retractable gear doors.
@@ -479,7 +481,7 @@ export function createAircraft() {
     const axis = new V(tip[0], tip[1], tip[2]).sub(spoiler.position).normalize()
     actuators.push((c) => spoiler.quaternion.setFromAxisAngle(axis, -side * 0.86 * c.spoilers))
   }
-  panel('fin', 1, 0, 1, 26, 'Rudder', (c) => c.rudder * 28)
+  panel('fin', 1, 0, 1, 26, 'Rudder', (c) => c.rudder * rudderTravel)
   rig.add(batch(liveSkins, paint))
 
   // Keep the scripted benchmark's rigid gear in its original draw batch.
@@ -680,6 +682,19 @@ export function createAircraft() {
   // aliasing of a fast two-blade propeller at different display refresh rates.
   const propMap = canvasTexture(256, (c) => {
     c.translate(128, 128)
+    if (playable) {
+      // Feather the tips across a few texels and integrate a full exposure
+      // arc so fast blades cannot strobe against a bright sky.
+      const disc = c.createRadialGradient(0, 0, 0, 0, 0, 128)
+      disc.addColorStop(0, 'rgba(22,32,45,.28)')
+      disc.addColorStop(0.45, 'rgba(22,32,45,.14)')
+      disc.addColorStop(0.91, 'rgba(22,32,45,.07)')
+      disc.addColorStop(0.95, 'rgba(255,248,228,.13)')
+      disc.addColorStop(1, 'rgba(255,248,228,0)')
+      c.fillStyle = disc
+      c.fillRect(-128, -128, 256, 256)
+      return
+    }
     c.fillStyle = 'rgba(25,33,43,.13)'
     c.beginPath()
     c.arc(0, 0, 127, 0, 2 * PI)
@@ -774,7 +789,7 @@ export function createAircraft() {
         const rpm = Math.max(0, controls.rpm)
         const dt = Math.max(0, time - lastTime)
         lastTime = time
-        prop.rotation.z = phase ?? (prop.rotation.z + (dt * rpm * PI) / 30) % (2 * PI)
+        prop.rotation.z = phase ?? (prop.rotation.z - (dt * rpm * PI) / 30) % (2 * PI)
         blades.rotation.z = prop.rotation.z
         prop.material.opacity = smoothstep(rpm, 180, 680)
         bladeMaterial.opacity = 1 - prop.material.opacity

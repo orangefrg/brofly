@@ -183,25 +183,35 @@ function animate(now: number) {
   last = playing ? now : 0
   dirty = false
 }
-function configureReplay() {
+function configureReplay(keepView = false) {
   const director = select('camera').options[0]
   director.disabled = director.hidden = !replay.scripted
   const name = sceneTitles[replay.name]
   seek.step = replay.scripted ? '0.05' : String(DT)
   seek.setAttribute('aria-label', replay.scripted ? 'Approach timeline' : name + ' timeline')
   sky.setAttribute('aria-label', name + '. Drag to orbit, pinch or scroll to zoom.')
-  setView({ ...defaultView(), mode: replay.scripted ? 'Director' : 'Chase' })
+  if (!keepView) setView({ ...defaultView(), mode: replay.scripted ? 'Director' : 'Chase' })
 }
 sceneMenu.onchange = () => {
+  const previous = replay
   replay = createReplay(sceneName(sceneMenu.value))
+  const compare = previous.crosswind && replay.crosswind
+  configureReplay(compare)
   const link = new URL(location.href)
   link.searchParams.set('scene', replay.name)
-  link.searchParams.delete('at')
+  // Compare the same tick and orbit while changing crosswind or rainfall.
+  if (compare) {
+    if (!playing) link.searchParams.set('at', frameTime(time))
+    else link.searchParams.delete('at')
+    dirty = true
+    last = 0
+  } else {
+    link.searchParams.delete('at')
+    time = 0
+    setPlaying(true)
+  }
   history.replaceState(null, '', link)
-  time = 0
-  configureReplay()
-  setPlaying(true)
-  void load(forceGL, mode).catch(showFailure)
+  if (!compare || !world) void load(forceGL, mode).catch(showFailure)
 }
 byId('play').onclick = () => setPlaying(!playing)
 byId('restart').onclick = () => {

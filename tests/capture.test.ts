@@ -52,6 +52,18 @@ test('the wet approach touches down, aquaplanes and stops on the runway', () => 
   assert.equal(end.outcome?.title, 'Arrived')
 })
 
+test('the verge recording spins up the propeller and lets the wash subside without rolling', () => {
+  const { reference, end } = play('verge', 60)
+  assert.ok(reference.input.brake && reference.propwashMps > 30)
+  assert.ok(end.propwashMps < reference.propwashMps / 2)
+  assert.ok(reference.tailSwirlMps.rudder > end.tailSwirlMps.rudder)
+  assert.ok(reference.tailSwirlMps.fin.every((speed, i) => speed > end.tailSwirlMps.fin[i]))
+  for (const axis of [0, 2]) {
+    assert.equal(reference.position[axis], reference.conditions.position[axis])
+    assert.equal(end.position[axis], reference.position[axis])
+  }
+})
+
 test('the high-altitude recording stalls with visible asymmetric separation', () => {
   const { reference, end } = play('stall', 30)
   assert.ok(reference.stall && !end.stall)

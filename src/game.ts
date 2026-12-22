@@ -1,4 +1,5 @@
 import { FlightSim, FlightClock, FT, DEG, KT } from './simulation'
+import type { Airfoil } from './aerodynamics'
 import { planingDepthMm, runwayWaterMm, visibilityKm, type WeatherMode } from './weather'
 import { configure, guide, navigation } from './guidance'
 import { flightControls } from './controls'
@@ -203,6 +204,10 @@ const panels = Array.from({ length: 12 }, (_, i) => {
   el(i < 6 ? 'leftWing' : 'rightWing').append(panel)
   return panel
 })
+function separationLevel({ speed, critical, alpha, separation }: Airfoil) {
+  const proximity = speed > 8 ? clamp((Math.abs(alpha) - critical + 0.043) / 0.043) : 0
+  return Math.max(Math.round(proximity * 4), Math.round(clamp(separation) * 8))
+}
 function airData() {
   const { x, y, z } = sim.localWind
   const kt = Math.round(Math.hypot(x, z) * KT)
@@ -222,10 +227,11 @@ function airData() {
   let left = 0,
     right = 0
   for (let i = 0; i < panels.length; i++) {
-    const { stalled, separation, speed, critical, alpha } = sim.sections[i]
+    // Each bar covers the fixed strip and any panel hinged to it.
+    const strip = sim.sections[i]
+    const stalled = strip.stalled || strip.panel?.stalled
     const bar = panels[i]
-    const proximity = speed > 8 ? clamp((Math.abs(alpha) - critical + 0.043) / 0.043) : 0
-    const level = Math.max(Math.round(proximity * 4), Math.round(clamp(separation) * 8))
+    const level = Math.max(separationLevel(strip), strip.panel ? separationLevel(strip.panel) : 0)
     const state = stalled ? 'stalled' : level ? 'separating' : ''
     if (bar.className !== state) bar.className = state
     bar.style.height = 4 + Math.max(level, stalled ? 5 : 0) + 'px'
@@ -615,7 +621,7 @@ function frame(now: number) {
     instruments()
     audio.update({
       rpm: sim.surfaces.rpm,
-      throttle: sim.input.throttle,
+      throttle: sim.engineThrottle,
       airspeed: sim.airspeed,
       groundSpeed: Math.hypot(sim.velocity.x, sim.velocity.z),
       skid: sim.gearState.skid,

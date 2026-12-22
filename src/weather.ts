@@ -1,5 +1,5 @@
-import type { Vector3 } from 'three'
-import { clamp } from './flight.ts'
+import { Vector3 } from 'three'
+import { clamp, ease } from './flight.ts'
 import { fade, terrainAt, WATER } from './terrain.ts'
 
 export type WeatherMode = 'steady' | 'valley' | 'microburst'
@@ -11,6 +11,24 @@ export const fogDensity = (rain: number) => 0.000165 * (1 + 8 * rain * rain)
 export const visibilityKm = (rain: number) => Math.sqrt(Math.log(20)) / (1000 * fogDensity(rain))
 export const runwayWaterMm = (rain: number) => 4 * rain * rain
 export const planingDepthMm = 2.54
+
+// Steady precipitation is uniform across the valley. Only the local wind
+// needs evaluating at each probe. Light levels are calibrated for the HDR sky.
+function environment(rain: number) {
+  const cover = ease(rain)
+  return {
+    rain,
+    humidity: 0.46 + 0.53 * Math.sqrt(rain),
+    visibilityKm: visibilityKm(rain),
+    fogDensity: fogDensity(rain),
+    waterMm: runwayWaterMm(rain),
+    cover,
+    direct: 2.05 - 1.99 * cover,
+    ambient: 0.65 + 0.28 * cover,
+    exposure: 0.94 + 0.08 * cover,
+  } as const
+}
+export type Environment = ReturnType<typeof environment>
 
 // Patch of rising air over a warm field with a broader, weaker ring of sink.
 // The radial profile integrates to zero over the horizontal plane.
@@ -50,23 +68,30 @@ export class Weather {
   // Independent amplitude controls, normalized to [0, 1].
   gusts = 0
   turbulence = 0
-  private precipitation = 0
+  private conditions = environment(0)
+  get environment() {
+    return this.conditions
+  }
   get rain() {
-    return this.precipitation
+    return this.conditions.rain
   }
   set rain(value: number) {
-    this.precipitation = Number.isFinite(value) ? clamp(value) : 0
+    this.conditions = environment(Number.isFinite(value) ? clamp(value) : 0)
   }
   get fogDensity() {
-    return fogDensity(this.rain)
+    return this.conditions.fogDensity
   }
   get waterMm() {
-    return runwayWaterMm(this.rain)
+    return this.conditions.waterMm
   }
 
   // Sample in world meters (+Y up, -Z toward Pine Bend) at simulation seconds.
-  // Both vectors are m/s. Absolute space and time let all surfaces sample the
-  // same evolving air mass in any order, without allocations or a random walk.
+  // Both vectors are m/s. Use the wind-only path below in the solver so
+  // evaluating every wing section needs no allocation.
+  sampleEnvironment(x: number, y: number, z: number, time: number, base: Vector3) {
+    return { ...this.conditions, wind: this.sample(x, y, z, time, base, new Vector3()) }
+  }
+
   sample(x: number, y: number, z: number, time: number, base: Vector3, out: Vector3): Vector3 {
     out.copy(base)
     const variable = this.gusts > 0 || this.turbulence > 0
