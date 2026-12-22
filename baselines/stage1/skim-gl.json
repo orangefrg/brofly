@@ -1,0 +1,177 @@
+{
+  "scene": "pine-bend-flight-v1",
+  "recording": "skim",
+  "seconds": 4.8834,
+  "view": {
+    "yaw": 0,
+    "elevation": 0,
+    "zoom": 1,
+    "mode": "Chase"
+  },
+  "graphics": {
+    "requested": "balanced",
+    "profile": "balanced",
+    "backend": "WebGL 2",
+    "width": 1366,
+    "height": 769,
+    "scale": 1,
+    "detail": 1,
+    "fps": 0,
+    "submitMs": 3.1999999284744263,
+    "gpuMs": null,
+    "changes": []
+  },
+  "viewport": [
+    1280,
+    720
+  ],
+  "dpr": 2,
+  "frame": {
+    "name": "skim",
+    "duration": 5,
+    "tick": 586,
+    "time": 4.883333333333333,
+    "conditions": {
+      "stepSeconds": 0.008333333333333333,
+      "layoutSeed": 1089,
+      "aircraft": "N62PB",
+      "fuelKg": 120,
+      "assists": true,
+      "position": [
+        0,
+        3.1,
+        1100
+      ],
+      "velocity": [
+        0,
+        -1.67,
+        -32
+      ],
+      "orientation": [
+        -0.018498944747224844,
+        0,
+        0,
+        0.9998288798805719
+      ],
+      "input": {
+        "pitch": 0,
+        "roll": 0,
+        "yaw": 0,
+        "brake": 0,
+        "throttle": 0.43,
+        "flaps": 1,
+        "spoilers": 0,
+        "gear": 1
+      },
+      "weather": "steady",
+      "rain": 0,
+      "gusts": 0,
+      "turbulence": 0,
+      "baseWind": [
+        0,
+        0,
+        1.5
+      ]
+    },
+    "schedule": [
+      {
+        "tick": 0,
+        "input": {
+          "throttle": 0.43
+        }
+      },
+      {
+        "tick": 240,
+        "input": {
+          "throttle": 0
+        }
+      },
+      {
+        "tick": 480,
+        "input": {
+          "pitch": 0.17,
+          "roll": 0.05
+        }
+      }
+    ],
+    "input": {
+      "pitch": 0.17,
+      "roll": 0.05,
+      "yaw": 0,
+      "brake": 0,
+      "throttle": 0,
+      "flaps": 1,
+      "spoilers": 0,
+      "gear": 1
+    },
+    "surfaces": {
+      "elevator": 0.11932084800191836,
+      "aileron": 0.05,
+      "rudder": 0.005651495927878686,
+      "steering": 0,
+      "flaps": 1,
+      "spoilers": 0,
+      "gear": 1,
+      "rpm": 1094.0524385551312
+    },
+    "position": [
+      0.006440059332829008,
+      -2.8662236327439086,
+      947.3626862272238
+    ],
+    "velocity": [
+      0.032955171423269855,
+      -0.43986961284681164,
+      -29.60118692032033
+    ],
+    "orientation": [
+      0.02728041226060434,
+      0.0002601437948162804,
+      -0.003967085190208248,
+      0.9996199146011404
+    ],
+    "fuelKg": 119.98949231262178,
+    "wind": [
+      0,
+      0,
+      1.5
+    ],
+    "stall": false,
+    "separation": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "runwayWaterMm": 0,
+    "wheels": [
+      {
+        "loadN": 0,
+        "aquaplaning": 0,
+        "waterClearanceM": 0.026282684963424785
+      },
+      {
+        "loadN": 0,
+        "aquaplaning": 0,
+        "waterClearanceM": 0.0017401056831181094
+      },
+      {
+        "loadN": 0,
+        "aquaplaning": 0,
+        "waterClearanceM": 0.1449125571800316
+      }
+    ],
+    "waterImpulseNs": null,
+    "touchdown": null,
+    "rolloutM": 0,
+    "outcome": null
+  }
+}

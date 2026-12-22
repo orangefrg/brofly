@@ -1,0 +1,42 @@
+{
+  "scene": "pine-bend-v1",
+  "recording": "scripted",
+  "seconds": 78,
+  "view": {
+    "yaw": 0,
+    "elevation": 0,
+    "zoom": 1,
+    "mode": "Director"
+  },
+  "graphics": {
+    "requested": "balanced",
+    "profile": "balanced",
+    "backend": "WebGPU",
+    "width": 1366,
+    "height": 769,
+    "scale": 1,
+    "detail": 1,
+    "fps": 0,
+    "submitMs": 2.799999952316284,
+    "gpuMs": null,
+    "changes": []
+  },
+  "viewport": [
+    1280,
+    720
+  ],
+  "dpr": 2,
+  "frame": {
+    "t": 78,
+    "speed": 32,
+    "x": 0,
+    "y": 1.3747841145201634,
+    "z": -108,
+    "height": 0,
+    "yaw": 0,
+    "pitch": 0.062,
+    "bank": 3.91886975727153e-17,
+    "camYaw": 0,
+    "rollout": 0
+  }
+}
