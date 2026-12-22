@@ -309,12 +309,105 @@
             <output id="rainValue" for="rain">Off</output>
           </label>
           <p id="rainNote"><span id="rainConditions"></span><span id="rainEffect"></span></p>
+          <label class="setting">
+            Reduce lightning flashes
+            <input type="checkbox" id="reducedFlash" aria-describedby="stormNote" />
+          </label>
+          <p id="stormNote">Lightning and thunder can start above 70% rain.</p>
+          <details>
+            <summary>Time &amp; clouds <span id="skySummary"></span></summary>
+            <div class="timePresets" role="group" aria-label="Time of day">
+              <button data-hour="12">Day</button>
+              <button data-hour="17.5">Dusk</button>
+              <button data-hour="22">Night</button>
+            </div>
+            <label class="setting windSetting">
+              Start time
+              <input id="hour" type="range" min="0" max="23.75" step="0.25" />
+              <output id="hourValue" for="hour"></output>
+            </label>
+            <label class="setting windSetting">
+              Cloud cover
+              <input id="cloudCover" type="range" min="0" max="100" aria-describedby="cloudNote" />
+              <output id="cloudCoverValue" for="cloudCover"></output>
+            </label>
+            <label class="setting windSetting">
+              Base (MSL)
+              <input
+                id="cloudBase"
+                type="range"
+                min="0"
+                max="12000"
+                step="50"
+                aria-label="Cloud base above sea level"
+                aria-describedby="cloudNote"
+              />
+              <output id="cloudBaseValue" for="cloudBase"></output>
+            </label>
+            <label class="setting">
+              Link clouds to rain
+              <input type="checkbox" id="linked" aria-describedby="cloudNote" />
+            </label>
+            <p id="cloudNote">
+              <span id="cloudConditions"></span>
+              <span id="cloudLinkNote"></span>
+            </p>
+          </details>
+          <details>
+            <summary>Fog &amp; mist <span id="fogSummary"></span></summary>
+            <label class="setting windSetting">
+              Visibility
+              <input
+                id="clearKm"
+                type="range"
+                min="0.1"
+                max="50"
+                step="0.1"
+                aria-describedby="fogNote"
+              />
+              <output id="clearKmValue" for="clearKm"></output>
+            </label>
+            <label class="setting windSetting">
+              Ground mist
+              <input id="mist" type="range" min="0" max="100" />
+              <output id="mistValue" for="mist"></output>
+            </label>
+            <label class="setting windSetting">
+              Mist depth
+              <input id="mistDepth" type="range" min="1" max="200" aria-describedby="fogNote" />
+              <output id="mistDepthValue" for="mistDepth"></output>
+            </label>
+            <p id="fogNote">
+              Set visibility in clear air. Rain, clouds and low mist can shorten it. Mist depth follows
+              the ground.
+            </p>
+          </details>
+          <details>
+            <summary>Humidity <span id="humiditySummary"></span></summary>
+            <label class="setting">
+              Use weather estimate
+              <input type="checkbox" id="autoHumidity" />
+            </label>
+            <label class="setting windSetting">
+              Humidity
+              <input id="humidity" type="range" min="0" max="100" />
+              <output id="humidityValue" for="humidity"></output>
+            </label>
+          </details>
           <label class="setting"
             >Flight assists
             <input type="checkbox" id="assists" checked aria-describedby="assistNote" />
           </label>
           <p id="assistNote">
             Auto-trim and wings level with the stick centered. Rudder input overrides turn coordination.
+          </p>
+          <label class="setting">
+            Training streamlines
+            <input type="checkbox" id="streamlines" aria-describedby="streamlineNote" />
+          </label>
+          <p id="streamlineNote">
+            Cyan lines follow attached airflow over the wings and tail. Amber lines show where it
+            separates.
           </p>
           <button id="apply" class="primary">Apply &amp; resume</button>
         </details>
@@ -347,8 +440,12 @@
             <dd id="msl"></dd>
             <dt>Outside air</dt>
             <dd id="atmosphere"></dd>
-            <dt>Visibility (est.)</dt>
+            <dt>Local visibility (est.)</dt>
             <dd id="visibility"></dd>
+            <dt>Rain at aircraft</dt>
+            <dd id="localRain"></dd>
+            <dt>Relative humidity</dt>
+            <dd id="relativeHumidity"></dd>
             <dt>Runway</dt>
             <dd id="runwaySurface"></dd>
             <dt>Indicated / true airspeed</dt>
@@ -395,6 +492,12 @@
               </tr>
               <tr id="wheelSlip">
                 <th>Wheel slip</th>
+                <td></td>
+                <td></td>
+                <td></td>
+              </tr>
+              <tr id="wheelFilm">
+                <th>Water (mm)</th>
                 <td></td>
                 <td></td>
                 <td></td>

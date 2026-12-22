@@ -1,5 +1,6 @@
 import * as THREE from 'three/webgpu'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
+import { dripPoints, exhaustPoints, wingtipPoints } from './airframe-points.ts'
 import { panelAngle, panelSpan, rudderTravel } from './control-surfaces.ts'
 import { travel as stroke, wheelPoints, wheelRadius } from './gear.ts'
 
@@ -21,6 +22,8 @@ const portBody: Rect = [8, 882, 2032, 558]
 const starboardBody: Rect = [8, 1460, 2032, 558]
 
 function canvasTexture(size: number, draw: (c: CanvasRenderingContext2D) => void) {
+  // Rig and contact checks in Node only need the mesh.
+  if (typeof document === 'undefined') return new THREE.Texture()
   const canvas = document.createElement('canvas')
   canvas.width = canvas.height = size
   draw(canvas.getContext('2d')!)
@@ -256,6 +259,15 @@ function foil(
   ]
 }
 
+export function panelHinge(kind: Foil, side: number, start: number, end: number) {
+  const at = (u: number) => {
+    const [x, y, z] = foil(kind, side, 0, u, 0.75)
+    return new V(x, y, z)
+  }
+  const origin = at(start)
+  return { origin, axis: at(end).sub(origin).normalize() }
+}
+
 /** Actual actuator positions. Positive inputs command right roll, nose up and nose right. */
 export type AircraftControls = {
   aileron: number
@@ -280,6 +292,9 @@ export function createAircraft(playable = false) {
   // From the chase camera the underside is visible after deployment.
   const spoilerPaint = paint.clone()
   spoilerPaint.side = THREE.DoubleSide
+  paint.name = 'Paint'
+  spoilerPaint.name = 'Spoiler'
+  glass.name = 'Glass'
   const skins: THREE.BufferGeometry[] = [],
     windows: THREE.BufferGeometry[] = []
   const fittings: THREE.BufferGeometry[] = [],
@@ -351,10 +366,8 @@ export function createAircraft(playable = false) {
     const cap = (u: number, v: number) => sample(u, 2 * v - 1, 0.75)
     movable.push(surface(count, 1, cap, !vertical && side > 0, mat))
     liveSkins.push(surface(count, 1, cap, vertical || side < 0, mat))
-    const origin = sample(0, 0, 0.75),
-      tip = sample(1, 0, 0.75)
-    const mesh = hinge(name + (vertical ? '' : side < 0 ? ' L' : ' R'), movable, paint, origin)
-    const axis = new V(tip[0], tip[1], tip[2]).sub(mesh.position).normalize()
+    const { origin, axis } = panelHinge(kind, side, start, end)
+    const mesh = hinge(name + (vertical ? '' : side < 0 ? ' L' : ' R'), movable, paint, origin.toArray())
     actuators.push((c) => mesh.quaternion.setFromAxisAngle(axis, THREE.MathUtils.degToRad(angle(c))))
   }
   function colorize(geo: THREE.BufferGeometry, color: string, into = fittings) {
@@ -463,7 +476,7 @@ export function createAircraft(playable = false) {
     // Wing-root fillet, pitot, vents and retractable gear doors.
     ellipse(side * 0.558, -0.238, -0.159, 0.202, 0.186, 1.023, ivory)
     ellipse(side * 0.272, 0.062, -2.769, 0.126, 0.086, 0.056, '#18202c')
-    rod([side * 0.34, -0.4, -2.003], [side * 0.423, -0.621, -1.814], 0.055, '#604d48')
+    rod([side * 0.34, -0.4, -2.003], exhaustPoints[side < 0 ? 0 : 1], 0.055, '#604d48')
     for (let i = 0; i < 4; i++)
       ellipse(side * (0.536 + i * 0.009), -0.105, -2.178 + i * 0.082, 0.023, 0.107, 0.026, navy)
     if (side < 0) rod([-3.97, 0.026, -0.65], [-3.97, 0.026, -1.21], 0.014, '#78838a')
@@ -643,6 +656,59 @@ export function createAircraft(playable = false) {
       tires.setMatrixAt(index, wheelMatrix)
     }
   })
+  if (playable) {
+    // Inner covers clear the wheels early on extension. The outer main
+    // doors are fixed to the upper sleeves and follow each leg throughout.
+    for (const side of sides) {
+      const suffix = side < 0 ? ' L' : ' R'
+      for (const main of [true, false]) {
+        const width = main ? 0.52 : 0.156
+        const origin: Point = main ? [side * 1.22, -0.32, 0.31] : [side * 0.156, -0.525, -1.82]
+        const parts: THREE.BufferGeometry[] = []
+        colorize(
+          new THREE.BoxGeometry(width, 0.02, main ? 0.47 : 0.77).translate(
+            origin[0] - (side * width) / 2,
+            origin[1],
+            origin[2],
+          ),
+          ivory,
+          parts,
+        )
+        const door = hinge((main ? 'Main door' : 'Nose door') + suffix, parts, trim, origin)
+        actuators.push((c) => {
+          const open = smoothstep(c.gear, 0, 0.24)
+          door.rotation.z = side * (main ? 1.33 : 1.41) * open
+        })
+      }
+    }
+    for (const [i, suffix] of [' L', ' R'].entries()) {
+      socket('Exhaust' + suffix, exhaustPoints[i])
+      socket('Vortex' + suffix, wingtipPoints[i])
+    }
+    for (const [i, point] of dripPoints.entries()) {
+      const kind = (abs(point[0]) - 0.41) / 5.09 <= panelSpan.flap[1] ? 'Flap' : 'Aileron'
+      const panel = rig.getObjectByName(kind + (point[0] < 0 ? ' L' : ' R'))!
+      const anchor = new THREE.Object3D()
+      anchor.name = 'Drip ' + i
+      anchor.position.fromArray(point).sub(panel.position)
+      panel.add(anchor)
+    }
+  }
+  function socket(name: string, point: Point) {
+    const anchor = new THREE.Object3D()
+    anchor.name = name
+    anchor.position.set(point[0], point[1], point[2])
+    rig.add(anchor)
+  }
+  function light(
+    name: string,
+    point: [number, number, number],
+    radius: [number, number, number],
+    color: string,
+  ) {
+    if (playable) socket(name, point)
+    ellipse(...point, ...radius, color, true)
+  }
   // Spinner, roof antennae, rear tie-down and light housings.
   rod([0, 0.005, -2.803], [0, 0.005, -2.77], 0.331, navy)
   ellipse(0, 0.023, -2.79, 0.275, 0.275, 0.12, navy)
@@ -650,11 +716,17 @@ export function createAircraft(playable = false) {
   ellipse(0, 1.022, 0.199, 0.048, 0.046, 0.134, ivory)
   rod([0, 0.746, 1.17], [0, 1.128, 1.38], 0.022, ivory, 0.008)
   rod([0, 0.418, 2.48], [0, 0.698, 2.63], 0.018, navy, 0.006)
-  ellipse(0, 0.212, 4.649, 0.04, 0.034, 0.046, ivory, true)
-  ellipse(0, 2.017, 4.55, 0.043, 0.047, 0.066, '#ff1704', true)
+  light('Tail light', [0, 0.212, 4.649], [0.04, 0.034, 0.046], ivory)
+  light('Beacon', [0, 2.017, 4.55], [0.043, 0.047, 0.066], '#ff1704')
   for (const side of sides) {
-    ellipse(side * 5.442, 0.238, -0.247, 0.079, 0.049, 0.095, side < 0 ? '#ff1809' : '#1dffa1', true)
-    ellipse(side * 2.05, -0.14, -0.993, 0.097, 0.054, 0.04, '#fff6d7', true)
+    const suffix = side < 0 ? ' L' : ' R'
+    light(
+      'Position light' + suffix,
+      [side * 5.442, 0.238, -0.247],
+      [0.079, 0.049, 0.095],
+      side < 0 ? '#ff1809' : '#1dffa1',
+    )
+    light('Landing light' + suffix, [side * 2.05, -0.14, -0.993], [0.097, 0.054, 0.04], '#fff6d7')
   }
   function batch(parts: THREE.BufferGeometry[], material: THREE.Material) {
     const merged = mergeGeometries(parts)

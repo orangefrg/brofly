@@ -1,16 +1,20 @@
 import { Euler, Quaternion, Vector3 } from 'three'
 import { clamp, ease } from './flight.ts'
 import { collapseDepth, LandingGear, wheelPoints } from './gear.ts'
+import { maxRelief, wheelHeightAt } from './ground-surface.ts'
 import { Aerodynamics, propwashSpeed, staticRpm } from './aerodynamics.ts'
 import { densityAt, seaLevel, temperatureAt } from './atmosphere.ts'
 import type { Axis } from './pilot.ts'
 import { Weather } from './weather.ts'
-import { groundAt, runway, isWater, obstacleAt, terrainAt } from './terrain.ts'
-export { groundAt, runway }
+import { Wake } from './wake.ts'
+import { Water } from './water.ts'
+import { GroundFilm } from './film.ts'
+import { DT } from './timestep.ts'
+import { groundAt, runway, isWater, obstacleAt, terrainAt, WATER } from './terrain.ts'
+export { DT, groundAt, runway }
 
 // SI units. The runway points north (-Z), east is +X, up is +Y.
 // Positive commands mean pull, roll right, yaw right. No route targets enter the flight model.
-export const DT = 1 / 120
 export const KT = 1.94384449
 export const FT = 3.28084
 export const DEG = 180 / Math.PI
@@ -52,7 +56,7 @@ const probes: [Contact, number, number, number][] = [
 ]
 
 export class FlightSim {
-  position = new Vector3(0, 1.405, 19980)
+  position = new Vector3()
   velocity = new Vector3()
   wind = new Vector3(0, 0, 1.5)
   orientation = new Quaternion()
@@ -113,6 +117,9 @@ export class FlightSim {
     return propwashSpeed(forward, density, thrustAt(density / seaLevel, shaft, advance))
   }
   readonly weather = new Weather()
+  readonly wake = new Wake()
+  readonly water = new Water()
+  readonly film = new GroundFilm()
   readonly localWind = new Vector3(0, 0, 1.5)
   assists = true
   spinPractice: boolean
@@ -220,7 +227,7 @@ export class FlightSim {
       this.grounded = false
       this.airborne = true
     }
-    if (this.grounded) this.position.y -= this.gearState.park(this.mass * gravity)
+    if (this.grounded) this.parkAt(0, 19980)
     this.autoElevator = this.pitchTrim
     const ratio = this.density / seaLevel
     if (this.airborne) this.ias = this.airspeed * Math.sqrt(ratio) * KT
@@ -230,6 +237,16 @@ export class FlightSim {
       .sub(this.wind)
       .applyQuaternion(this.inverse.copy(this.orientation).invert())
     this.updateEngine(ratio, -this.local.z, 0)
+    this.film.reset(this)
+    this.water.reset(this)
+  }
+
+  parkAt(x: number, z: number) {
+    const { y, pitch, bank } = this.gearState.park(this.mass * gravity, x, z)
+    this.position.set(x, y, z)
+    this.pitch = pitch
+    this.bank = bank
+    this.orientation.setFromEuler(this.angles.set(pitch, 0, -bank))
   }
 
   setTrim(axis: Axis, value: number) {
@@ -263,7 +280,10 @@ export class FlightSim {
     // shaft after cutoff. Use the same inertia for spin-up and precession.
     const advance = (Math.max(0, forward) / 56) ** 2
     const load = ratedTorque * ratio * ((s.rpm / staticRpm) ** 2 - 0.38 * advance)
-    const acceleration = (this.driveTorque - load) / shaftInertia
+    // Quadratic prop drag alone approaches zero RPM asymptotically. Let
+    // internal friction stop a parked, unpowered engine in light wind.
+    const friction = !running && this.grounded && Math.abs(forward) < 3 ? 6 : 0
+    const acceleration = (this.driveTorque - load - friction) / shaftInertia
     s.rpm = this.damage ? 0 : clamp(s.rpm + (dt * acceleration) / rpmToRad, 0, 2950)
     this.thrust = thrustAt(ratio, (s.rpm / staticRpm) ** 2, advance)
     this.powerKW = (this.driveTorque * s.rpm * rpmToRad) / 1000
@@ -450,6 +470,9 @@ export class FlightSim {
 
   step() {
     if (this.end) return
+    // Pick up launch settings made after construction, including recorded
+    // winds. The renderer never advances or rebuilds these histories.
+    if (this.time === 0) this.water.reset(this)
     this.time += DT
     this.actuate(DT)
     const v = this.velocity,
@@ -485,10 +508,13 @@ export class FlightSim {
         Math.hypot(this.localWind.x - this.wind.x, this.localWind.z - this.wind.z) > 3.6)
     const force = this.force.copy(this.aero.force).applyQuaternion(this.orientation)
     force.y -= this.mass * gravity
+    this.film.step(this, DT)
     this.gearState.evaluate(this, DT)
     v.addScaledVector(force.add(this.gearState.force), DT / this.mass)
     this.integrateBody()
     p.addScaledVector(v, DT)
+    this.wake.step(this)
+    this.water.step(this, DT)
     this.groundContact()
     if (!this.end && (Math.abs(p.x) > 4500 || p.z < -4000 || p.z > 24000))
       this.end = {
@@ -530,20 +556,26 @@ export class FlightSim {
         }
         return
       }
-      const penetration = groundAt(px, pz) - py
-      if (penetration < 0) continue
-      if (isWater(px, pz)) {
-        this.end = { title: 'Crash', detail: 'Water impact. Stay above the river until the threshold.' }
+      // A crest can touch the tire before it crosses the mean water level.
+      // Only a probe on land can produce a runway touchdown.
+      if (py < WATER + 1 && isWater(px, pz)) {
+        if (py > this.water.heightAt(px, pz, this.time)) continue
+        this.end = { title: 'Crash', detail: 'Water impact. Stay above the water until the threshold.' }
         return
       }
+      const base = groundAt(px, pz)
+      if (py > base + maxRelief) continue
+      const penetration = (kind === 'wheel' ? wheelHeightAt(px, pz, base) : base) - py
+      if (penetration < 0) continue
       depth = Math.max(depth, penetration)
       // A second leg can strike hard while the first already carries load.
       if (kind === 'wheel' && wasGrounded && this.gearState.wheels[i].contact) continue
       // Point velocity includes rotation and the local terrain gradient.
       this.oldPoint.set(x, y, z).applyQuaternion(this.previous).add(p).addScaledVector(v, -DT)
       // The thin visual asphalt overlay is not a vertical step in terrain.
-      const before = this.oldPoint.y - terrainAt(this.oldPoint.x, this.oldPoint.z)
-      const normalSpeed = Math.max(0, (before + terrainAt(px, pz) - py) / DT)
+      const track = kind === 'wheel' ? wheelHeightAt : terrainAt
+      const before = this.oldPoint.y - track(this.oldPoint.x, this.oldPoint.z)
+      const normalSpeed = Math.max(0, (before + track(px, pz) - py) / DT)
       if (struck && kind === 'wheel' && normalSpeed <= sink) continue
       struck = true
       sink = normalSpeed
@@ -614,7 +646,9 @@ export class FlightSim {
           detail:
             this.damage === 'Belly landing'
               ? 'The gear was up or still moving at contact. Wait for DOWN before landing.'
-              : 'The landing gear collapsed. Aim for a softer, wings-level touchdown.',
+              : this.touchdown && !runway(this.touchdown.x, this.touchdown.z)
+                ? 'The gear collapsed. On rough ground, flare close to stall speed and settle gently on the main wheels.'
+                : 'The landing gear collapsed. Aim for a softer, wings-level touchdown.',
         }
       else if (
         paved === 'Pine Bend' &&

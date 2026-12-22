@@ -25,9 +25,12 @@ test('local environment matches solver wind and blends lighting through 80% rain
   assert.ok(wet.direct < dry.direct && wet.ambient > dry.ambient && wet.humidity > dry.humidity)
   const before = read(0.7999)
   const after = read(0.8001)
-  for (const key of ['direct', 'ambient', 'cover', 'exposure'] as const) {
+  for (const key of ['direct', 'ambient', 'cover', 'exposure', 'cloudCover', 'threshold'] as const) {
     assert.ok(Math.abs(before[key] - after[key]) < 0.001)
   }
+  assert.ok(Math.abs(before.cloudBase - after.cloudBase) < 0.15)
+  assert.ok(Math.abs(before.fogDensity - after.fogDensity) < 0.000001)
+  assert.ok(Math.abs(before.visibilityKm - after.visibilityKm) < 0.001)
 })
 
 test('rain shortens visibility and deepens runway water independently of each wind preset', () => {

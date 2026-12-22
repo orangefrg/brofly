@@ -1,6 +1,7 @@
 import { Vector3 } from 'three'
 import { clamp } from './flight.ts'
-import { DT, type FlightSim } from './simulation.ts'
+import { DT } from './timestep.ts'
+import type { FlightSim } from './simulation.ts'
 
 // Ground footprint of the slipstream and wing downwash. Each packet keeps
 // the heading, local wind and loads at release, even after a turn or climb.

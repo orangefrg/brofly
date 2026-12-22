@@ -11,7 +11,7 @@ import { DT, KT, type FlightSim } from '../src/simulation.ts'
 // history, even when several ticks elapse between displayed frames.
 function captureWorld() {
   const steps = new Map<FlightSim, number>()
-  const frames: { sim: FlightSim; tick: number; view: View }[] = []
+  const frames: { sim: FlightSim; tick: number; view: View; training: boolean }[] = []
   const world = {
     canvas: { width: 1280, height: 720 },
     api: 'WebGPU',
@@ -21,12 +21,12 @@ function captureWorld() {
       assert.ok(Math.abs(sim.time - count * DT) < 1e-8)
       steps.set(sim, count)
     },
-    fly(sim: FlightSim, view: View, dt: number, captured: boolean) {
+    fly(sim: FlightSim, view: View, dt: number, captured: boolean, training: boolean) {
       assert.equal(captured, true)
       assert.equal(dt, 0)
       const tick = Math.round(sim.time / DT)
       assert.equal(steps.get(sim) ?? 0, tick)
-      frames.push({ sim, tick, view })
+      frames.push({ sim, tick, view, training })
     },
   } as unknown as World
   return { world, frames }
@@ -73,7 +73,7 @@ test('redraw, rewind and renderer replacement reconstruct the same playable fram
   const first = a.frames[0]
   const reference = replay.snapshot(time)
   assert.equal(replay.scene, 'pine-bend-flight-v1')
-  assert.deepEqual(replay.references, [time])
+  assert.equal(replay.references[0], time)
   assert.equal(first.view.mode, 'Side')
   assert.equal(first.sim.stall, true)
   assert.equal(replay.readings(time).speed, first.sim.ias / KT)
@@ -88,6 +88,117 @@ test('redraw, rewind and renderer replacement reconstruct the same playable fram
   replay.draw(b.world, time, view)
   assert.notEqual(b.frames[0].sim, a.frames.at(-1)!.sim)
   assert.deepEqual(replay.snapshot(time), reference)
+})
+
+test('switching humidity or training overlays preserves stall framing and ticks', () => {
+  const { world, frames } = captureWorld()
+  const dry = createReplay('stall')
+  const humid = createReplay('stall-humid', false, true)
+  assert.equal(dry.comparison, 'stall')
+  assert.equal(humid.comparison, dry.comparison)
+  assert.deepEqual(dry.references, [7, 5.8, 6.2, 6.75, 9])
+  assert.deepEqual(humid.references, dry.references)
+  const view: View = { ...defaultView(), mode: 'Chase', yaw: 0.45, zoom: 0.75 }
+  for (const time of dry.references) {
+    dry.draw(world, time, view)
+    humid.draw(world, time, view)
+    const a = frames.at(-2)!
+    const b = frames.at(-1)!
+    assert.equal(a.tick, b.tick)
+    assert.deepEqual(a.view, b.view)
+    assert.equal(a.training, false)
+    assert.equal(b.training, true)
+  }
+  const paused = frames.at(-1)!
+  humid.setTraining(false)
+  humid.draw(world, 9, view)
+  assert.equal(frames.at(-1)!.sim, paused.sim)
+  assert.equal(frames.at(-1)!.training, false)
+})
+
+test('the close walkaround orbit and underwing gear view follow the replay clock', () => {
+  const { world, frames } = captureWorld()
+  const view: View = { ...defaultView(), mode: 'Chase', yaw: 0.25 }
+  const orbit = createReplay('walkaround')
+  function draw(t: number) {
+    orbit.draw(world, t, view)
+    const camera = frames.at(-1)!.view
+    assert.deepEqual(orbit.camera(view), camera)
+    return camera
+  }
+  const side = draw(5)
+  assert.ok(side.zoom < 0.6)
+  assert.deepEqual(draw(5), side)
+  const nose = draw(10)
+  assert.ok(nose.yaw > side.yaw && nose.elevation < side.elevation)
+  assert.deepEqual(draw(5), side)
+  const takeoff = createReplay('wet-takeoff')
+  takeoff.draw(world, 15, view)
+  assert.deepEqual(frames.at(-1)!.view, view)
+  takeoff.draw(world, 20, view)
+  assert.ok(frames.at(-1)!.view.elevation < -0.4)
+  assert.equal(view.yaw, 0.25)
+})
+
+test('switching grove wind keeps the low camera, orbit and reference tick', () => {
+  const { world, frames } = captureWorld()
+  const view: View = { ...defaultView(), mode: 'Chase', yaw: 0.15, zoom: 1.1 }
+  for (const name of ['grove-calm', 'grove-east', 'grove-west'] as const) {
+    const replay = createReplay(sceneName(name))
+    assert.equal(replay.comparison, 'grove')
+    replay.draw(world, replay.references[0], view)
+    const frame = frames.at(-1)!
+    assert.equal(frame.tick, frames[0].tick)
+    assert.deepEqual(frame.view, frames[0].view)
+    assert.deepEqual(frame.view, replay.camera(view))
+    assert.equal(frame.view.zoom, view.zoom)
+    assert.ok(frame.view.elevation < -0.15)
+  }
+  assert.equal(view.elevation, 0)
+  assert.equal(view.yaw, 0.15)
+  assert.equal(createReplay('bank-west').comparison, 'bank')
+  assert.equal(createReplay('east-100').comparison, 'landing')
+  assert.equal(createReplay('valley').comparison, null)
+})
+
+test('night approaches reproduce the storm threshold, touchdown and illuminated rollout', () => {
+  const { world } = captureWorld()
+  const view = defaultView()
+  for (const name of ['storm-70', 'storm-71', 'storm-100'] as const) {
+    const replay = createReplay(sceneName(name))
+    assert.equal(replay.comparison, 'storm')
+    const [onset, , touchdown, rollout] = replay.references
+    function at(time: number) {
+      replay.draw(world, time, view)
+      const frame = replay.snapshot(time)
+      if (!('tick' in frame)) assert.fail('missing flight data')
+      return frame
+    }
+    const first = at(onset)
+    assert.equal(first.conditions.sky.hour, 22)
+    assert.equal(first.storm.flash > 0.5, name !== 'storm-70')
+    assert.ok(at(touchdown).touchdown)
+    const wet = at(rollout)
+    assert.ok(wet.rolloutM > 0 && wet.wheels.every((wheel) => wheel.loadN > 0))
+    assert.equal(wet.storm.flash > 0.5, name === 'storm-100')
+    assert.equal(replay.finish()?.outcome?.title, 'Arrived')
+    assert.deepEqual(at(onset), first)
+  }
+})
+
+test('replays retain reduced flashes across renderer changes and record the setting', () => {
+  const replay = createReplay('storm-71', true)
+  const [onset] = replay.references
+  for (let pass = 0; pass < 2; pass++) {
+    const { world, frames } = captureWorld()
+    replay.draw(world, onset, defaultView())
+    assert.equal(frames[0].sim.weather.environment.reducedFlash, true)
+    const frame = replay.snapshot(onset)
+    if (!('storm' in frame)) assert.fail('missing storm data')
+    assert.equal(frame.conditions.sky.reducedFlash, true)
+    assert.ok(frame.storm.strike && frame.storm.strike.time < frame.time)
+    assert.equal(frame.storm.flash, 0)
+  }
 })
 
 test('a measured skim restarts after warmup, runs in real time and exports the impact', async (t) => {

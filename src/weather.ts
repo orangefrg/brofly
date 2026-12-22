@@ -1,26 +1,55 @@
 import { Vector3 } from 'three'
 import { clamp, ease } from './flight.ts'
 import { fade, terrainAt, WATER } from './terrain.ts'
+import {
+  cloudAt,
+  cloudExtinction,
+  cloudThreshold,
+  mistAt,
+  mistExtinction,
+  still,
+  stormFactor,
+  type Drift,
+} from './sky-field.ts'
 
 export type WeatherMode = 'steady' | 'valley' | 'microburst'
 
-// The slider selects a steady condition on both strips. Keep the menu
-// preview, world fog and wheel contact model on the same curves.
-export const fogDensity = (rain: number) => 0.000165 * (1 + 8 * rain * rain)
-// Range in km at 5% remaining contrast with exponential squared fog.
-export const visibilityKm = (rain: number) => Math.sqrt(Math.log(20)) / (1000 * fogDensity(rain))
+// Exponential-squared contrast falls to 5% at this optical distance.
+export const contrastRange = Math.sqrt(Math.log(20)) / 1000
+export const defaultSky = {
+  hour: 17.5,
+  cloudCover: 0.35,
+  cloudBase: 2200 * 0.3048,
+  clearKm: contrastRange / 0.000165,
+  mist: 0,
+  mistDepth: 30,
+  humidity: null as number | null,
+  linked: true,
+  reducedFlash: false,
+}
+export type SkySettings = typeof defaultSky
+export const fogDensity = (rain: number, clearKm = defaultSky.clearKm) =>
+  contrastRange / clearKm + 0.000165 * 8 * rain * rain
+export const visibilityKm = (rain: number, clearKm = defaultSky.clearKm) =>
+  contrastRange / fogDensity(rain, clearKm)
 export const runwayWaterMm = (rain: number) => 4 * rain * rain
 export const planingDepthMm = 2.54
 
-// Steady precipitation is uniform across the valley. Only the local wind
-// needs evaluating at each probe. Light levels are calibrated for the HDR sky.
-function environment(rain: number) {
-  const cover = ease(rain)
+function environment(rain: number, settings: SkySettings) {
+  const link = settings.linked ? ease(rain) : 0
+  const cloudCover = settings.cloudCover + (1 - settings.cloudCover) * link
+  const cloudBase = settings.cloudBase - Math.max(0, settings.cloudBase - 180) * link
+  const cover = 1 - (1 - ease(cloudCover)) * (1 - 0.72 * ease(rain))
+  const humidity = settings.humidity ?? clamp(0.46 + 0.53 * Math.sqrt(rain) + 0.38 * settings.mist)
   return {
+    ...settings,
     rain,
-    humidity: 0.46 + 0.53 * Math.sqrt(rain),
-    visibilityKm: visibilityKm(rain),
-    fogDensity: fogDensity(rain),
+    humidity,
+    cloudCover,
+    cloudBase,
+    threshold: cloudThreshold(cloudCover),
+    visibilityKm: visibilityKm(rain, settings.clearKm),
+    fogDensity: fogDensity(rain, settings.clearKm),
     waterMm: runwayWaterMm(rain),
     cover,
     direct: 2.05 - 1.99 * cover,
@@ -29,6 +58,27 @@ function environment(rain: number) {
   } as const
 }
 export type Environment = ReturnType<typeof environment>
+
+export function rainAt(env: Environment, x: number, y: number, z: number, clouds: Drift = still) {
+  return env.rain ? env.rain * stormFactor(x, y, z, env.cloudBase, env.threshold, clouds) : 0
+}
+
+export function airDensityAt(env: Environment, x: number, y: number, z: number, clouds: Drift) {
+  return fogDensity(rainAt(env, x, y, z, clouds), env.clearKm)
+}
+
+export function extinctionAt(
+  env: Environment,
+  x: number,
+  y: number,
+  z: number,
+  clouds: Drift,
+  mist: Drift,
+) {
+  const deck = cloudAt(x, y, z, env.cloudBase, env.threshold, clouds)
+  const ground = env.mist ? env.mist * mistAt(x, y, z, env.mistDepth, mist) : 0
+  return airDensityAt(env, x, y, z, clouds) + cloudExtinction * deck + mistExtinction * ground
+}
 
 // Patch of rising air over a warm field with a broader, weaker ring of sink.
 // The radial profile integrates to zero over the horizontal plane.
@@ -68,7 +118,27 @@ export class Weather {
   // Independent amplitude controls, normalized to [0, 1].
   gusts = 0
   turbulence = 0
-  private conditions = environment(0)
+  private settings = { ...defaultSky }
+  private conditions = environment(0, this.settings)
+  configure(sky: SkySettings) {
+    const bounded = (v: number, fallback: number, lo = 0, hi = 1) =>
+      Number.isFinite(v) ? clamp(v, lo, hi) : fallback
+    this.settings = {
+      hour: bounded(sky.hour, defaultSky.hour, 0, 24) % 24,
+      cloudCover: bounded(sky.cloudCover, defaultSky.cloudCover),
+      cloudBase: bounded(sky.cloudBase, defaultSky.cloudBase, 0, 12000 * 0.3048),
+      clearKm: bounded(sky.clearKm, defaultSky.clearKm, 0.1, 50),
+      mist: bounded(sky.mist, 0),
+      mistDepth: bounded(sky.mistDepth, defaultSky.mistDepth, 1, 200),
+      humidity: sky.humidity === null || !Number.isFinite(sky.humidity) ? null : clamp(sky.humidity),
+      linked: sky.linked,
+      reducedFlash: sky.reducedFlash,
+    }
+    this.conditions = environment(this.rain, this.settings)
+  }
+  visibilityAt(x: number, y: number, z: number, clouds = still, mist = still) {
+    return contrastRange / extinctionAt(this.conditions, x, y, z, clouds, mist)
+  }
   get environment() {
     return this.conditions
   }
@@ -76,7 +146,7 @@ export class Weather {
     return this.conditions.rain
   }
   set rain(value: number) {
-    this.conditions = environment(Number.isFinite(value) ? clamp(value) : 0)
+    this.conditions = environment(Number.isFinite(value) ? clamp(value) : 0, this.settings)
   }
   get fogDensity() {
     return this.conditions.fogDensity
@@ -88,8 +158,23 @@ export class Weather {
   // Sample in world meters (+Y up, -Z toward Pine Bend) at simulation seconds.
   // Both vectors are m/s. Use the wind-only path below in the solver so
   // evaluating every wing section needs no allocation.
-  sampleEnvironment(x: number, y: number, z: number, time: number, base: Vector3) {
-    return { ...this.conditions, wind: this.sample(x, y, z, time, base, new Vector3()) }
+  sampleEnvironment(
+    x: number,
+    y: number,
+    z: number,
+    time: number,
+    base: Vector3,
+    clouds = still,
+    mist = still,
+  ) {
+    const fogDensity = extinctionAt(this.conditions, x, y, z, clouds, mist)
+    return {
+      ...this.conditions,
+      localRain: rainAt(this.conditions, x, y, z, clouds),
+      fogDensity,
+      visibilityKm: contrastRange / fogDensity,
+      wind: this.sample(x, y, z, time, base, new Vector3()),
+    }
   }
 
   sample(x: number, y: number, z: number, time: number, base: Vector3, out: Vector3): Vector3 {

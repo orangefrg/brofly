@@ -1,18 +1,70 @@
 import { Euler, Vector3 } from 'three'
 import { seaLevel } from './atmosphere.ts'
+import { FlightMotion } from './flight-motion.ts'
 import { wheelPoints } from './gear.ts'
 import { DT, FlightSim, KT } from './simulation.ts'
-import { groundAt, isWater, WATER } from './terrain.ts'
+import { bridgeX, bridgeZ, pond, WATER } from './terrain.ts'
+import { defaultSky, type SkySettings } from './weather.ts'
+import type { WaterSample } from './water.ts'
 
 export const crosswinds = ['east-0', 'east-50', 'east-100', 'west-0', 'west-50', 'west-100'] as const
-export const captureNames = ['departure', 'approach', 'stall', 'skim', 'verge', ...crosswinds] as const
+export const captureNames = [
+  'departure',
+  'approach',
+  'stall',
+  'stall-humid',
+  'walkaround',
+  'wet-takeoff',
+  'low-pass',
+  'skim',
+  'river-bend',
+  'pond-calm',
+  'pond-wind',
+  'pond-rain',
+  'drying',
+  'verge',
+  'valley',
+  'village',
+  'bank-east',
+  'bank-west',
+  'grove-calm',
+  'grove-east',
+  'grove-west',
+  'cloud-pass',
+  'cloud-rain',
+  'storm-70',
+  'storm-71',
+  'storm-100',
+  ...crosswinds,
+] as const
 export type CaptureName = (typeof captureNames)[number]
 export const captureTimes: Record<CaptureName, number> = {
   departure: 2,
   approach: 101,
   stall: 7,
+  'stall-humid': 7,
+  walkaround: 5.75,
+  'wet-takeoff': 15,
+  'low-pass': 8,
   skim: 586 * DT, // Last airborne tick before the right main reaches the river.
+  'river-bend': 3.3,
+  'pond-calm': 2,
+  'pond-wind': 2,
+  'pond-rain': 2,
+  drying: 80,
   verge: 4,
+  valley: 8.5,
+  village: 4.5,
+  'bank-east': 4,
+  'bank-west': 4,
+  'grove-calm': 4,
+  'grove-east': 4,
+  'grove-west': 4,
+  'cloud-pass': 80,
+  'cloud-rain': 81.95, // Scheduled lightning below the aircraft at the top of the climb.
+  'storm-70': 9.72,
+  'storm-71': 9.72,
+  'storm-100': 5.47,
   'east-0': 102,
   'east-50': 102,
   'east-100': 102,
@@ -23,8 +75,18 @@ export const captureTimes: Record<CaptureName, number> = {
 
 // Hold each control until its next recorded change. Tick n means n completed
 // physics steps, so a change at 120 affects the step from 1 s to 1 s + DT.
-type Change = { tick: number; input: Partial<FlightSim['input']> }
-type Recording = { duration: number; rain: number; schedule: Change[]; crosswind?: number }
+type Change = { tick: number; input: Partial<FlightSim['input']>; rain?: number }
+type Recording = {
+  duration: number
+  rain: number
+  fuelKg?: number
+  sky?: Partial<SkySettings>
+  schedule: Change[]
+  crosswind?: number
+  headwind?: number
+  cruise?: [number, number, number]
+  parked?: [number, number]
+}
 
 // Fly the same final in every rain setting. Start crabbed into the wind,
 // straighten with rudder in the flare, and hold a little pedal on rollout.
@@ -48,7 +110,125 @@ function landing(rain: number, crosswind = 0): Recording {
   }
   return { duration: 120, rain, crosswind, schedule }
 }
+function riverPass(crosswind: number): Recording {
+  return {
+    duration: 8,
+    rain: 0,
+    cruise: [559, 11, 16100],
+    crosswind,
+    schedule: [{ tick: 0, input: { throttle: 0.48 } }],
+  }
+}
+function pondPass(crosswind = 0, rain = 0): Recording {
+  return {
+    duration: 6,
+    rain,
+    sky: { hour: 16 },
+    cruise: [pond.x, 15, pond.z + 105],
+    crosswind,
+    headwind: 0,
+    schedule: [{ tick: 0, input: { throttle: 0.48 } }],
+  }
+}
+function nightLanding(rain: number): Recording {
+  return { ...landing(rain), sky: { hour: 22 } }
+}
+// Vary only humidity so each strip sees the same lift, deflection and
+// separation on the dry and saturated passes.
+function stall(humidity: number | null): Recording {
+  return {
+    duration: 12,
+    rain: 0,
+    sky: { humidity },
+    schedule: [
+      { tick: 0, input: { throttle: 0 } },
+      { tick: 120, input: { pitch: 0.55 } },
+      { tick: 780, input: { pitch: 0 } },
+      { tick: 840, input: { throttle: 0.65 } },
+    ],
+  }
+}
+// A level patch among the alders east of Pine Bend. Keep the pilot on
+// the brakes and let the ordinary tyre and suspension solver hold the pose.
+function grove(crosswind: number): Recording {
+  return {
+    duration: 30,
+    rain: 0,
+    parked: [215, -227],
+    crosswind,
+    schedule: [{ tick: 0, input: { brake: 1 } }],
+  }
+}
+// Fly the same climb and descent in clear and stormy weather. At 10 s
+// the aircraft is between the mist and the rain cloud, at 82 s above it.
+function cloudPass(rain: number): Recording {
+  return {
+    duration: 176,
+    rain,
+    sky: {
+      hour: 14,
+      cloudCover: rain ? 1 : 0.78,
+      cloudBase: rain ? 150 : 90,
+      mist: 0.8,
+      mistDepth: rain ? 80 : 50,
+      linked: false,
+    },
+    cruise: [0, 65, 8000],
+    schedule: [
+      { tick: 0, input: { throttle: 1 } },
+      { tick: 78 * 120, input: { throttle: 0.12 } },
+      { tick: 157 * 120, input: { throttle: 0.6 } },
+    ],
+  }
+}
+
 const recordings: Record<CaptureName, Recording> = {
+  'river-bend': {
+    duration: 9,
+    rain: 0,
+    sky: { hour: 14.5 },
+    cruise: [bridgeX - 18, 48, bridgeZ + 208],
+    crosswind: -4,
+    schedule: [{ tick: 0, input: { throttle: 0.48 } }],
+  },
+  'pond-calm': pondPass(),
+  'pond-wind': pondPass(8),
+  'pond-rain': pondPass(0, 0.65),
+  drying: {
+    duration: 120,
+    rain: 1,
+    parked: [4.25, -209],
+    schedule: [
+      { tick: 0, input: { brake: 1 } },
+      { tick: 60 * 120, input: {}, rain: 0 },
+    ],
+  },
+  valley: {
+    duration: 14,
+    rain: 0,
+    cruise: [-660, 329, 8500],
+    schedule: [
+      { tick: 0, input: { throttle: 0.48 } },
+      { tick: 600, input: { roll: 0.6 } },
+      { tick: 960, input: { roll: 0 } },
+    ],
+  },
+  village: {
+    duration: 9,
+    rain: 0,
+    cruise: [751, 61, 12200],
+    schedule: [{ tick: 0, input: { throttle: 0.48 } }],
+  },
+  'bank-east': riverPass(-4),
+  'bank-west': riverPass(4),
+  'grove-calm': grove(0),
+  'grove-east': grove(-5),
+  'grove-west': grove(5),
+  'cloud-pass': cloudPass(0),
+  'cloud-rain': cloudPass(1),
+  'storm-70': nightLanding(0.7),
+  'storm-71': nightLanding(0.71),
+  'storm-100': nightLanding(1),
   departure: {
     duration: 8,
     rain: 0,
@@ -64,20 +244,44 @@ const recordings: Record<CaptureName, Recording> = {
   verge: {
     duration: 8,
     rain: 0,
+    parked: [-24, -32],
     schedule: [
       { tick: 0, input: { brake: 1 } },
       { tick: 180, input: { throttle: 0.8 } },
       { tick: 600, input: { throttle: 0 } },
     ],
   },
-  stall: {
-    duration: 12,
-    rain: 0,
+  stall: stall(null),
+  'stall-humid': stall(1),
+  walkaround: {
+    duration: 32,
+    rain: 0.68,
+    fuelKg: 0.02, // Run out at 9.45 s, then let the shaft coast under its own inertia.
+    parked: [0, 19980],
+    crosswind: 0,
     schedule: [
-      { tick: 0, input: { throttle: 0 } },
-      { tick: 120, input: { pitch: 0.55 } },
-      { tick: 780, input: { pitch: 0 } },
-      { tick: 840, input: { throttle: 0.65 } },
+      { tick: 0, input: { brake: 1 } },
+      { tick: 120, input: { pitch: 1, yaw: 1, roll: 1, flaps: 1, spoilers: 1, throttle: 0.4 } },
+      { tick: 480, input: { pitch: -1, yaw: -1, roll: -1 } },
+      { tick: 780, input: { pitch: 0, yaw: 0, roll: 0, flaps: 0, spoilers: 0, throttle: 0 } },
+    ],
+  },
+  'wet-takeoff': {
+    duration: 30,
+    rain: 1,
+    schedule: [
+      { tick: 0, input: { throttle: 1 } },
+      { tick: 2220, input: { gear: 0, flaps: 0 } },
+      { tick: 2760, input: { gear: 1 } },
+    ],
+  },
+  'low-pass': {
+    duration: 12,
+    rain: 0.68,
+    cruise: [0, 3.2, -145],
+    schedule: [
+      { tick: 0, input: { throttle: 0.48 } },
+      { tick: 900, input: { throttle: 0.9 } },
     ],
   },
   skim: {
@@ -91,11 +295,50 @@ const recordings: Record<CaptureName, Recording> = {
   },
 }
 
-export function createCapture(name: CaptureName) {
-  const { duration, rain, schedule, crosswind } = recordings[name]
+function surfaceData(water: WaterSample | null) {
+  return (
+    water && {
+      body: water.body,
+      depthM: water.depth,
+      heightM: water.height,
+      normal: water.normal.toArray(),
+      velocityMps: water.velocity.toArray(),
+    }
+  )
+}
+
+export function createCapture(name: CaptureName, reducedFlash = false) {
+  const { duration, rain, schedule, crosswind, cruise, parked, headwind, fuelKg } = recordings[name]
+  const sky = { ...defaultSky, ...recordings[name].sky, reducedFlash }
   function spawn() {
-    const sim = new FlightSim(crosswind !== undefined || name === 'skim', 1, name === 'stall')
-    if (crosswind) {
+    // Use the same gear-up trim as the start of the high-altitude recording.
+    const sim = new FlightSim(
+      (!cruise && !parked && crosswind !== undefined) || name === 'skim',
+      fuelKg === undefined ? 1 : fuelKg / 120,
+      name === 'stall' || name === 'stall-humid' || !!cruise,
+    )
+    if (parked) {
+      const [x, z] = parked
+      sim.parkAt(x, z)
+      const p = sim.position
+      if (crosswind !== undefined) {
+        sim.wind.set(crosswind, 0, 0)
+        sim.weather.gusts = crosswind ? 0.25 : 0
+        sim.weather.sample(x, p.y, z, 0, sim.wind, sim.localWind)
+        sim.airspeed = sim.localWind.length()
+        sim.ias = sim.airspeed * Math.sqrt(sim.density / seaLevel) * KT
+      }
+    } else if (cruise) {
+      sim.spinPractice = false
+      sim.position.set(...cruise)
+      sim.wind.x = crosswind ?? 0
+      sim.wind.z = headwind ?? sim.wind.z
+      sim.heading = -Math.asin(sim.wind.x / sim.airspeed)
+      sim.velocity.z = sim.wind.z - sim.airspeed * Math.cos(sim.heading)
+      sim.orientation.setFromEuler(new Euler(sim.pitch, -sim.heading, 0, 'YXZ'))
+      sim.localWind.copy(sim.wind)
+      sim.ias = sim.airspeed * Math.sqrt(sim.density / seaLevel) * KT
+    } else if (crosswind) {
       sim.wind.x = crosswind
       sim.heading = -Math.atan(crosswind / 32.95)
       sim.orientation.setFromEuler(new Euler(sim.pitch, -sim.heading, 0, 'YXZ'))
@@ -103,18 +346,14 @@ export function createCapture(name: CaptureName) {
       sim.airspeed = sim.velocity.distanceTo(sim.wind)
       sim.ias = sim.airspeed * Math.sqrt(sim.density / seaLevel) * KT
     }
-    if (name === 'verge') {
-      const p = sim.position
-      p.y -= groundAt(p.x, p.z)
-      p.set(-24, p.y + groundAt(-24, -32), -32)
-      for (const wheel of sim.gearState.wheels) wheel.paved = false
-    }
     if (name === 'skim') {
       // Start six metres above the lower crossing in the approach configuration.
       sim.position.set(0, WATER + 1.35 + 6, 1100)
       sim.ias = sim.airspeed * Math.sqrt(sim.density / seaLevel) * KT
     }
+    sim.weather.configure(sky)
     sim.weather.rain = rain
+    sim.water.reset(sim)
     Object.assign(sim.input, schedule[0].input)
     return sim
   }
@@ -133,6 +372,7 @@ export function createCapture(name: CaptureName) {
     orientation: sim.orientation.toArray(),
     input: { ...sim.input },
     weather: sim.weather.mode,
+    sky,
     rain,
     gusts: sim.weather.gusts,
     turbulence: sim.weather.turbulence,
@@ -148,7 +388,11 @@ export function createCapture(name: CaptureName) {
       next = 1
     }
     while (tick < target && !sim.end) {
-      if (schedule[next]?.tick === tick) Object.assign(sim.input, schedule[next++].input)
+      while (schedule[next]?.tick === tick) {
+        const change = schedule[next++]
+        Object.assign(sim.input, change.input)
+        if (change.rain !== undefined) sim.weather.rain = change.rain
+      }
       sim.step()
       tick++
       onStep?.(sim)
@@ -157,7 +401,20 @@ export function createCapture(name: CaptureName) {
 
   function snapshot() {
     const { x, y, z } = sim.position
-    const { wind, ...environment } = sim.weather.sampleEnvironment(x, y, z, sim.time, sim.wind)
+    // The cloud and storm flights use steady wind and fixed rain, so one
+    // step from launch gives the full displacement and storm timeline.
+    const motion = new FlightMotion()
+    motion.advance(sim)
+    const { clouds, mist, storm } = motion
+    const { wind, ...environment } = sim.weather.sampleEnvironment(
+      x,
+      y,
+      z,
+      sim.time,
+      sim.wind,
+      clouds,
+      mist,
+    )
     return {
       name,
       duration,
@@ -170,9 +427,13 @@ export function createCapture(name: CaptureName) {
       position: sim.position.toArray(),
       velocity: sim.velocity.toArray(),
       orientation: sim.orientation.toArray(),
+      heightM: sim.height,
       fuelKg: sim.fuel,
+      running: sim.running,
+      fuelFlowKgPerHour: sim.flow,
       wind: wind.toArray(),
       environment,
+      storm: { strike: storm.strike ?? null, flash: storm.flash, thunder: storm.thunder },
       engineThrottle: sim.engineThrottle,
       driveTorqueNm: sim.driveTorque,
       shaftPowerKW: sim.powerKW,
@@ -200,15 +461,25 @@ export function createCapture(name: CaptureName) {
         propwashMps: propwash,
         separation,
       })),
+      // Retain the nominal steady-rain value for old benchmark readers.
       runwayWaterMm: sim.weather.waterMm,
+      thresholdWaterMm: sim.film.depthAt(0, z > 10000 ? 20000 : 0),
+      waterBelow: surfaceData(sim.water.sample(x, z, sim.time)),
       wheels: sim.gearState.wheels.map((wheel, i) => {
         // Evaluate the same full-extension probes as groundContact. The tire
         // solver's contact point is from before integration and can be stale.
         const p = new Vector3(...wheelPoints[i]).applyQuaternion(sim.orientation).add(sim.position)
+        const water = sim.wheels ? sim.water.sample(p.x, p.z, sim.time) : null
         return {
+          contact: wheel.contact,
           loadN: wheel.load,
+          compressionM: wheel.compression,
+          steeringRad: wheel.steering,
+          angleRad: wheel.angle,
           aquaplaning: wheel.aquaplaning,
-          waterClearanceM: sim.wheels && isWater(p.x, p.z) ? p.y - WATER : null,
+          filmMm: wheel.load ? (sim.time ? wheel.waterMm : sim.film.depthAt(p.x, p.z)) : null,
+          waterClearanceM: water ? p.y - water.height : null,
+          water: surfaceData(water),
         }
       }),
       waterImpulseNs: null, // Unavailable until the water force model is integrated.

@@ -1,9 +1,12 @@
+import type { Storm } from './storm.ts'
+
 type FlightSound = {
   rpm: number
   throttle: number
   airspeed: number
   groundSpeed: number
   skid: number
+  rumble: number
   grounded: boolean
   stall: boolean
   separation: number
@@ -68,6 +71,8 @@ function buildAudio(ctx: AudioContext) {
   const tires = loop(noise, 'bandpass')
   const scrub = loop(noise, 'bandpass')
   const buffet = loop(noise, 'lowpass')
+  const thunder = loop(noise, 'lowpass')
+  thunder.pitch.value = 0.75
   const horn = ctx.createOscillator()
   horn.type = 'triangle'
   horn.frequency.value = 820
@@ -80,6 +85,7 @@ function buildAudio(ctx: AudioContext) {
     airspeed,
     groundSpeed,
     skid,
+    rumble,
     grounded,
     stall,
     separation,
@@ -99,12 +105,22 @@ function buildAudio(ctx: AudioContext) {
     const roll = grounded ? Math.min(1, groundSpeed / 70) : 0
     tires.pitch.setTargetAtTime(0.48 + roll, now, 0.05)
     tires.tone.setTargetAtTime(125 + roll * 180 + brake * 110, now, 0.04)
-    tires.volume.setTargetAtTime(Math.max(0, roll - 0.05) * (0.18 + brake * 0.09), now, 0.03)
+    const rollingNoise = Math.max(0, roll - 0.05) * (0.18 + brake * 0.09)
+    tires.volume.setTargetAtTime(rollingNoise + 0.2 * rumble, now, 0.03)
     scrub.tone.setTargetAtTime(620 + 1350 * roll, now, 0.035)
     scrub.volume.setTargetAtTime(0.22 * Math.sqrt(roll) * skid, now, 0.025)
     warning.setTargetAtTime(stall && !grounded ? 0.04 : 0, now, 0.02)
   }
-  return { ctx, level: master.gain, update }
+  // A brief broadband crack narrows into a rolling low rumble. Schedule
+  // only the current level so no delayed sounds can escape a pause or seek.
+  let rolling = false
+  function storm(volume: number, crack: number) {
+    if (!rolling && !volume) return
+    rolling = volume > 0
+    thunder.tone.setTargetAtTime(125 + 1050 * crack, ctx.currentTime, 0.012)
+    thunder.volume.setTargetAtTime(1.25 * volume, ctx.currentTime, 0.012)
+  }
+  return { ctx, level: master.gain, update, storm }
 }
 
 export class FlightAudio {
@@ -131,6 +147,7 @@ export class FlightAudio {
   mute(): void {
     if (!this.graph || !this.enabled) return
     this.enabled = false
+    this.graph.storm(0, 0)
     const { ctx, level } = this.graph
     level.setTargetAtTime(0, ctx.currentTime, 0.009)
     // Allow the fade to finish before removing the audio workload on pause.
@@ -141,5 +158,9 @@ export class FlightAudio {
 
   update(state: FlightSound): void {
     if (this.enabled) this.graph?.update(state)
+  }
+
+  storm(state: Storm): void {
+    if (this.enabled) this.graph?.storm(state.thunder, state.crack)
   }
 }

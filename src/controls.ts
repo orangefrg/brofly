@@ -224,7 +224,7 @@ export function flightControls(
         }
         prev.x = e.clientX
         prev.y = e.clientY
-        if (before) view.zoom = clamp((view.zoom * before) / pinch(), 0.52, 2.4)
+        if (before) view.zoom = clamp((view.zoom * before) / pinch(), 0.335, 2.4)
       }
     })
     node.addEventListener('contextmenu', (e) => e.preventDefault())
@@ -249,7 +249,7 @@ export function flightControls(
       e.preventDefault()
       const delta = e.deltaY * (e.deltaMode === 1 ? 16 : 1)
       if (e.shiftKey || e.ctrlKey)
-        view.zoom = clamp(view.zoom * Math.exp((delta || e.deltaX) * 0.002), 0.52, 2.4)
+        view.zoom = clamp(view.zoom * Math.exp((delta || e.deltaX) * 0.002), 0.335, 2.4)
       else throttle(current().input.throttle - clamp(delta * 0.0009, -0.08, 0.08))
     },
     { passive: false },

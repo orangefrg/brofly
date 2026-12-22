@@ -862,12 +862,12 @@ dl {
 }
 #stalls span,
 #powerSummary,
-#weatherSummary {
+#conditions summary span {
   font-size: 12px;
   color: #b6c9da;
   font-weight: 510;
 }
-#weatherSummary,
+#conditions summary span,
 #powerSummary {
   float: right;
   line-height: 1.5;
@@ -906,7 +906,8 @@ dl {
   color: #bccbda;
   margin: -7px 0 15px;
 }
-#rainConditions {
+#rainConditions,
+#cloudConditions {
   display: block;
   color: #eff5fc;
   font-weight: 600;
@@ -918,19 +919,42 @@ dl {
 #conditions summary {
   overflow: auto;
 }
+#conditions details summary {
+  padding: 13px 0;
+}
+#conditions details[open] summary {
+  color: #ffb78b;
+}
+#conditions details:last-of-type {
+  border-bottom: 1px solid #fff2;
+  margin-bottom: 15px;
+}
+.timePresets {
+  grid-template-columns: repeat(3, 1fr);
+}
 .setting.windSetting {
-  grid-template-columns: 78px minmax(60px, 1fr) 72px;
+  grid-template-columns: 88px minmax(60px, 1fr) 72px;
+  margin: 4px 0;
+}
+#conditions .windSetting + p {
+  margin-top: 4px;
 }
 .windSetting input {
   width: 100%;
   height: 32px;
   margin: 0;
 }
+.windSetting:has(:disabled) {
+  color: #b6c9da;
+}
+.windSetting input:disabled {
+  cursor: default;
+}
 output {
   text-align: right;
   font-weight: 650;
 }
-#assists {
+#conditions input[type='checkbox'] {
   width: 20px;
   height: 20px;
 }
@@ -1520,13 +1544,17 @@ input {
   line-height: 1.5;
 }
 .graphicsModes {
-  display: grid;
   grid-template-columns: 1fr 0.9fr 1.45fr 0.9fr 0.95fr;
+}
+.graphicsModes,
+.timePresets {
+  display: grid;
   background: #0f1923;
   padding: 4px;
   border-radius: 13px;
 }
-.graphicsModes label {
+.graphicsModes label,
+.timePresets button {
   display: grid;
   place-items: center;
   position: relative;
@@ -1549,7 +1577,8 @@ input {
   outline: 2px solid #ffa372;
   outline-offset: 2px;
 }
-.graphicsModes label:has(:checked) {
+.graphicsModes label:has(:checked),
+.timePresets button[aria-pressed='true'] {
   background: #ff945e;
   color: #1b1820;
 }

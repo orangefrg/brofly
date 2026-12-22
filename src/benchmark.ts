@@ -72,6 +72,7 @@ export async function measure(
   }
   return {
     backend: world.api,
+    streamlines: world.effects?.streamlines,
     width,
     height,
     quality: modeLabel(world.profile.id),

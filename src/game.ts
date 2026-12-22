@@ -1,8 +1,19 @@
 import { FlightSim, FlightClock, FT, DEG, KT } from './simulation'
 import type { Airfoil } from './aerodynamics'
-import { planingDepthMm, runwayWaterMm, visibilityKm, type WeatherMode } from './weather'
+import { groundAt, runway, strips } from './terrain'
+import { cloudThickness } from './sky-field'
+import {
+  defaultSky,
+  planingDepthMm,
+  rainAt,
+  runwayWaterMm,
+  Weather,
+  type SkySettings,
+  type WeatherMode,
+} from './weather'
 import { configure, guide, navigation } from './guidance'
 import { flightControls } from './controls'
+import { preferenceKey, reduceFlashes, savedConditions } from './conditions'
 import { openDisplay, exportJSON, type Display } from './graphics'
 import { initialMode, modeLabel, profiles, saveMode, type GraphicsMode } from './quality'
 import { FlightAudio } from './audio'
@@ -79,39 +90,152 @@ let ended = false,
 const audio = new FlightAudio()
 const conditions = el('conditions') as HTMLDetailsElement
 const weather = el('weather') as HTMLSelectElement
-const speed = el('windSpeed') as HTMLInputElement
-const direction = el('windFrom') as HTMLInputElement
-const gusts = el('gusts') as HTMLInputElement
-const turbulence = el('turbulence') as HTMLInputElement
-const rain = el('rain') as HTMLInputElement
-const assists = el('assists') as HTMLInputElement
+const input = (id: string) => el(id) as HTMLInputElement
+const speed = input('windSpeed')
+const direction = input('windFrom')
+const gusts = input('gusts')
+const turbulence = input('turbulence')
+const rain = input('rain')
+const assists = input('assists')
+const training = input('streamlines')
+const hour = input('hour')
+const timePresets = conditions.querySelectorAll<HTMLButtonElement>('[data-hour]')
+const cloudCover = input('cloudCover')
+const cloudBase = input('cloudBase')
+const linked = input('linked')
+const clearKm = input('clearKm')
+const mist = input('mist')
+const mistDepth = input('mistDepth')
+const autoHumidity = input('autoHumidity')
+const humidity = input('humidity')
+const reducedFlash = input('reducedFlash')
+const preview = new Weather()
+function skySettings(): SkySettings {
+  return {
+    hour: hour.valueAsNumber,
+    cloudCover: cloudCover.valueAsNumber / 100,
+    cloudBase: cloudBase.valueAsNumber / FT,
+    clearKm: clearKm.valueAsNumber,
+    mist: mist.valueAsNumber / 100,
+    mistDepth: mistDepth.valueAsNumber,
+    humidity: autoHumidity.checked ? null : humidity.valueAsNumber / 100,
+    linked: linked.checked,
+    reducedFlash: reducedFlash.checked,
+  }
+}
+function restoreSky(settings: Partial<SkySettings>) {
+  const number = (value: number | undefined, fallback: number) =>
+    value !== undefined && Number.isFinite(value) ? value : fallback
+  hour.valueAsNumber = number(settings.hour, defaultSky.hour)
+  cloudCover.valueAsNumber = number(settings.cloudCover, defaultSky.cloudCover) * 100
+  cloudBase.valueAsNumber = number(settings.cloudBase, defaultSky.cloudBase) * FT
+  clearKm.valueAsNumber = number(settings.clearKm, defaultSky.clearKm)
+  mist.valueAsNumber = number(settings.mist, defaultSky.mist) * 100
+  mistDepth.valueAsNumber = number(settings.mistDepth, defaultSky.mistDepth)
+  const override = settings.humidity
+  autoHumidity.checked = !Number.isFinite(override)
+  if (override != null && Number.isFinite(override)) humidity.valueAsNumber = override * 100
+  linked.checked = typeof settings.linked === 'boolean' ? settings.linked : defaultSky.linked
+  reducedFlash.checked = reduceFlashes(settings.reducedFlash)
+}
 const weatherNotes: Record<WeatherMode, string> = {
   steady: 'For a gentle headwind, use 3 kt from 360° with gusts and turbulence at zero.',
   valley: 'Thermals over fields, sink over the river and lift along the hills.',
   microburst:
     'Valley winds plus strong sink and windshear about 1.5 km before Pine Bend. Try Practice approach.',
 }
-const preferenceKey = 'pine-bend.conditions.v2'
 function restoreConditions() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(preferenceKey) ?? 'null')
-    if (!saved) return
-    if (Object.hasOwn(weatherNotes, saved.mode)) weather.value = saved.mode
-    if (Number.isFinite(saved.speed)) speed.valueAsNumber = saved.speed
-    if (Number.isFinite(saved.direction)) direction.valueAsNumber = saved.direction
-    if (Number.isFinite(saved.gusts)) gusts.valueAsNumber = saved.gusts
-    if (Number.isFinite(saved.turbulence)) turbulence.valueAsNumber = saved.turbulence
-    if (Number.isFinite(saved.rain)) rain.valueAsNumber = saved.rain
-    if (typeof saved.assists === 'boolean') assists.checked = saved.assists
-  } catch {
-    // Private browsing can disable storage. The menu still persists for this session.
-  }
+  const saved = savedConditions()
+  restoreSky(saved?.sky ?? {})
+  if (!saved) return
+  if (typeof saved.mode === 'string' && Object.hasOwn(weatherNotes, saved.mode))
+    weather.value = saved.mode
+  if (Number.isFinite(saved.speed)) speed.valueAsNumber = saved.speed
+  if (Number.isFinite(saved.direction)) direction.valueAsNumber = saved.direction
+  if (Number.isFinite(saved.gusts)) gusts.valueAsNumber = saved.gusts
+  if (Number.isFinite(saved.turbulence)) turbulence.valueAsNumber = saved.turbulence
+  if (Number.isFinite(saved.rain)) rain.valueAsNumber = saved.rain
+  if (typeof saved.streamlines === 'boolean') training.checked = saved.streamlines
+  if (typeof saved.assists === 'boolean') assists.checked = saved.assists
 }
-function runwaySurface(amount: number) {
-  if (!amount) return 'Dry'
-  const depth = runwayWaterMm(amount)
+function nearestThreshold() {
+  return sim.position.z > (strips[0] + strips[1]) / 2 ? strips[1] : strips[0]
+}
+function runwayDepth() {
+  // Report the worst loaded patch while rolling. In flight, sample the
+  // same threshold as the weather preview.
+  let depth = -1
+  for (const wheel of sim.gearState.wheels) {
+    if (sim.time && wheel.paved && wheel.load) depth = Math.max(depth, wheel.waterMm)
+  }
+  return depth < 0 ? sim.film.depthAt(0, nearestThreshold()) : depth
+}
+function runwaySurface(depth: number) {
+  if (!depth) return 'Dry'
   const surface = depth > planingDepthMm ? 'Standing water' : 'Wet'
   return surface + (depth >= 0.05 ? ' · ' + depth.toFixed(1) + ' mm' : '')
+}
+function visibility(weather: Weather, x: number, y: number, z: number) {
+  const motion = display?.world.chaseState.motion
+  const km = weather.visibilityAt(x, y, z, motion?.clouds, motion?.mist)
+  return km < 1 ? Math.round(km * 1000) + ' m' : km.toFixed(1) + ' km'
+}
+function showSky(amount: number, depth: number) {
+  preview.rain = amount
+  preview.configure(skySettings())
+  const env = preview.environment
+  const twoDigits = (value: number) => String(value).padStart(2, '0')
+  const time = twoDigits(Math.floor(env.hour)) + ':' + twoDigits(Math.round((env.hour % 1) * 60))
+  const percent = (value: number) => Math.round(100 * value) + '%'
+  const feet = (meters: number) => Math.round(meters * FT).toLocaleString('en-US') + ' ft'
+  const readout = (slider: HTMLInputElement, value: string) => {
+    label(slider.id + 'Value', value)
+    slider.setAttribute('aria-valuetext', value)
+  }
+  for (const button of timePresets) {
+    button.setAttribute('aria-pressed', String(Number(button.dataset.hour) === env.hour))
+  }
+  readout(hour, time)
+  readout(cloudCover, cloudCover.value + '%')
+  readout(cloudBase, feet(cloudBase.valueAsNumber / FT))
+  readout(clearKm, clearKm.valueAsNumber.toFixed(1) + ' km')
+  readout(mist, mist.value + '%')
+  readout(mistDepth, mistDepth.value + ' m')
+  humidity.disabled = autoHumidity.checked
+  if (autoHumidity.checked) humidity.valueAsNumber = Math.round(100 * env.humidity)
+  readout(humidity, percent(env.humidity))
+  label('skySummary', time + ' · ' + percent(env.cloudCover) + ' cover')
+  label('humiditySummary', (autoHumidity.checked ? 'Auto · ' : 'Manual · ') + percent(env.humidity))
+
+  // Preview at eye level on the nearer threshold. Keep the live instruments
+  // on the last simulation tick until the pilot applies the new conditions.
+  const z = nearestThreshold()
+  const ground = groundAt(0, z)
+  const field = runway(0, z)
+  const range = visibility(preview, 0, ground + 2, z)
+  const height = feet(Math.max(0, env.cloudBase - ground))
+  const top = feet(env.cloudBase + cloudThickness)
+  label(
+    'cloudConditions',
+    env.cloudCover
+      ? percent(env.cloudCover) +
+          ' cover · Base ' +
+          height +
+          ' above ' +
+          field +
+          '. Tops up to ' +
+          top +
+          ' MSL.'
+      : 'Clear sky over ' + field + '.',
+  )
+  label(
+    'cloudLinkNote',
+    env.linked
+      ? 'Rain adds cover and lowers the base. Unlink to use the sliders directly.'
+      : 'Cloud cover and base follow the sliders independently of rain.',
+  )
+  label('fogSummary', field + ' · ' + range)
+  label('rainConditions', 'Visibility ≈ ' + range + ' at ' + field + ' · ' + runwaySurface(depth))
 }
 function showConditions() {
   const bearing = direction.valueAsNumber
@@ -131,19 +255,21 @@ function showConditions() {
   const intensity = amount ? rain.value + '%' : 'Off'
   label('rainValue', intensity)
   rain.setAttribute('aria-valuetext', intensity)
-  label(
-    'rainConditions',
-    'Visibility ≈ ' + visibilityKm(amount).toFixed(1) + ' km · ' + runwaySurface(amount),
-  )
-  const deep = runwayWaterMm(amount) > planingDepthMm
+  const target = runwayWaterMm(amount)
+  const depth = sim.time ? runwayDepth() : target
+  showSky(amount, depth)
+  const deep = Math.max(target, depth) > planingDepthMm
   el('rainEffect').classList.toggle('caution', deep)
   label(
     'rainEffect',
-    deep
-      ? 'Aquaplaning possible. Braking and steering may fade at speed.'
-      : amount
-        ? 'Less runway grip. Allow more room to stop.'
-        : 'Rain reduces visibility and runway grip.',
+    depth && !amount
+      ? 'Water will drain gradually. ' +
+          (deep ? 'Aquaplaning is still possible.' : 'Allow room to stop.')
+      : deep
+        ? 'Aquaplaning possible. Braking and steering may fade at speed.'
+        : amount
+          ? 'Less runway grip. Allow more room to stop.'
+          : 'Rain reduces visibility and runway grip.',
   )
   speed.setAttribute('aria-valuetext', speed.value + ' knots')
   direction.setAttribute('aria-valuetext', from)
@@ -166,6 +292,7 @@ function applyConditions() {
   sim.weather.gusts = gusts.valueAsNumber / 100
   sim.weather.turbulence = turbulence.valueAsNumber / 100
   sim.weather.rain = rain.valueAsNumber / 100
+  sim.weather.configure(skySettings())
   applyAssists()
   // The menu specifies the source bearing. World wind points toward +X east and +Z south.
   const bearing = (direction.valueAsNumber - 360) / DEG
@@ -186,7 +313,9 @@ function saveConditions() {
         gusts: gusts.valueAsNumber,
         turbulence: turbulence.valueAsNumber,
         rain: rain.valueAsNumber,
+        sky: skySettings(),
         assists: assists.checked,
+        streamlines: training.checked,
       }),
     )
   } catch {
@@ -197,6 +326,12 @@ restoreConditions()
 showConditions()
 applyConditions()
 conditions.addEventListener('input', saveConditions)
+for (const button of timePresets) {
+  button.onclick = () => {
+    hour.valueAsNumber = Number(button.dataset.hour)
+    saveConditions()
+  }
+}
 
 // Both arrays start at the root. CSS reverses the left row to read tip to tip.
 const panels = Array.from({ length: 12 }, (_, i) => {
@@ -209,7 +344,7 @@ function separationLevel({ speed, critical, alpha, separation }: Airfoil) {
   return Math.max(Math.round(proximity * 4), Math.round(clamp(separation) * 8))
 }
 function airData() {
-  const { x, y, z } = sim.localWind
+  const { x, y, z } = !started && display ? display.world.chaseState.motion.wind : sim.localWind
   const kt = Math.round(Math.hypot(x, z) * KT)
   const from = Math.atan2(-x, z)
   const vertical = Math.round(y * 10) / 10
@@ -352,8 +487,12 @@ function flightData() {
   label('powerSummary', power + ' · ' + sim.flow.toFixed(1) + ' kg/h')
   label('msl', Math.round(sim.position.y * FT).toLocaleString('en-US') + ' ft')
   label('atmosphere', sim.temperature.toFixed(1) + ' °C · ' + sim.density.toFixed(3) + ' kg/m³')
-  label('visibility', visibilityKm(sim.weather.rain).toFixed(1) + ' km')
-  label('runwaySurface', runwaySurface(sim.weather.rain))
+  const { x, y, z } = sim.position
+  label('visibility', visibility(sim.weather, x, y, z))
+  const amount = rainAt(sim.weather.environment, x, y, z, display?.world.chaseState.motion.clouds)
+  label('localRain', amount ? Math.max(1, Math.round(100 * amount)) + '%' : 'None')
+  label('relativeHumidity', Math.round(100 * sim.weather.environment.humidity) + '%')
+  label('runwaySurface', runwaySurface(runwayDepth()))
   label('airspeeds', started ? Math.round(sim.ias) + ' / ' + Math.round(sim.airspeed * KT) + ' kt' : '—')
   label('groundspeed', Math.round(speed * KT) + ' kt')
   label('shaft', power + ' · ' + Math.round(sim.surfaces.rpm) + ' RPM')
@@ -368,6 +507,7 @@ function flightData() {
     cell('peakTravel', Math.round(w.peakCompression * 1000))
     cell('wheelSpeed', Math.round((Math.abs(w.omega) * 30) / Math.PI))
     cell('wheelSlip', w.load && speed > 1 ? Math.round(Math.abs(w.slip) * 100) + '%' : '—')
+    cell('wheelFilm', w.load ? (sim.time ? w.waterMm : runwayDepth()).toFixed(2) : '—')
     cell('waterLift', w.load ? Math.round(w.aquaplaning * 100) + '%' : '—')
   }
   label('skidDistance', Math.round(gear.skidDistance) + ' m')
@@ -418,6 +558,7 @@ function pause(help = false) {
   el('resume').hidden = !!end
   el('apply').hidden = !!end
   conditions.open = false
+  showConditions()
   flightData()
   label('resume', started ? 'Resume flight' : 'Back to runway')
   graphicsPanel.open = false
@@ -613,7 +754,8 @@ function frame(now: number) {
       timer.advance(dt, sim, controls.sample, screen.world.captureStep)
       if (wasFast && !timer.fast) notice('Back to real time')
     }
-    screen.world.fly(sim, controls.view, started ? 0 : dt)
+    screen.world.fly(sim, controls.view, started ? 0 : dt, false, training.checked)
+    audio.storm(screen.world.chaseState.motion.storm)
     controls.paint()
   })
   if (now - hudTime >= 70 || !hudTime || sim.end) {
@@ -625,6 +767,7 @@ function frame(now: number) {
       airspeed: sim.airspeed,
       groundSpeed: Math.hypot(sim.velocity.x, sim.velocity.z),
       skid: sim.gearState.skid,
+      rumble: sim.gearState.rumble,
       grounded: sim.grounded,
       stall: sim.warning,
       separation: sim.aero.separated,
@@ -646,7 +789,7 @@ function failure() {
   el('recover').hidden = false
 }
 el('recover').onclick = () => location.assign('?backend=webgl&quality=balanced')
-async function load(gl: boolean, chase = sim.time > 0 ? display?.world.chaseState : undefined) {
+async function load(gl: boolean, chase = display?.world.chaseState) {
   loading = true
   el('load').hidden = false
   el('recover').hidden = true
@@ -658,7 +801,7 @@ async function load(gl: boolean, chase = sim.time > 0 ? display?.world.chaseStat
     await old?.world.dispose()
     display = await openDisplay(el('sky'), mode, gl, true, failure, (world) => {
       if (chase) world.restoreChase(chase)
-      world.fly(sim, controls.view, 0)
+      world.fly(sim, controls.view, 0, false, training.checked)
     })
     instruments()
     last = 0

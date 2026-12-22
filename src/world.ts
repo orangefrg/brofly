@@ -1,8 +1,12 @@
 import * as T from 'three/webgpu'
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js'
-import { mountains, shower } from './alpine'
+import { mountains, playableMountains, shower } from './alpine'
+import { daylightAt } from './daylight'
+import { reflectionLayer } from './river'
 import { createLandscape } from './landscape'
 import { createAircraft } from './aircraft'
+import { createAirflow } from './airflow'
+import { createAirframeRain, type AirframeRainSnapshot } from './airframe-rain'
 import { airport, contactShadow, playableAirport } from './airport'
 import { createSky } from './clouds'
 import { FlightMotion } from './flight-motion'
@@ -11,7 +15,7 @@ import { createFlightRain } from './rain'
 import { createSkidMarks } from './skid-marks'
 import { clamp, flightAt, type View } from './flight'
 import { terrainAt } from './terrain'
-import { fogDensity } from './weather'
+import { fogDensity, rainAt } from './weather'
 import { bufferSize, type QualityProfile } from './quality'
 import type { FlightSim } from './simulation'
 
@@ -77,10 +81,14 @@ export async function buildWorld(
   const fog = new T.FogExp2(0x919aaa, clearDensity)
   scene.fog = fog
   const motion = new FlightMotion()
-  const clouds = playable ? createSky(scene, sky, fog, motion.clouds) : undefined
+  const clouds = playable
+    ? createSky(scene, sky, fog, motion.clouds, motion.mist, profile.id)
+    : undefined
   const ambient = new T.HemisphereLight(0xfff6ee, 0xbaa996, 0.65)
   const overcast = new T.Color(0xcadbf1)
   const wetGround = new T.Color(0x818d94)
+  const moon = new T.Color(0x9fbeff)
+  const dusk = new T.Color(0xffa968)
   const sun = new T.DirectionalLight(0xffd2a0, 2.05)
   sun.castShadow = true
   sun.shadow.mapSize.setScalar(profile.shadow)
@@ -90,25 +98,30 @@ export async function buildWorld(
   sun.shadow.camera.updateProjectionMatrix()
   const gl = api === 'WebGL 2' ? canvas.getContext('webgl2') : null
   const landscape = createLandscape(profile, playable, gl?.getParameter(gl.MAX_TEXTURE_SIZE), clouds),
-    peaks = mountains(profile),
+    peaks = clouds ? playableMountains(profile, clouds, sun) : mountains(profile),
     rain = playable ? createFlightRain(profile) : shower(profile),
     plane = createAircraft(playable)
+  const airflow = playable ? createAirflow(profile) : null
+  const skin = playable ? createAirframeRain(profile, plane.root, motion.clouds) : null
+  if (airflow && skin) scene.add(airflow.root, skin.root)
   const contact = contactShadow(playable)
   const marks = playable ? createSkidMarks() : null
-  const spray = playable ? createSpray(profile) : null
+  const spray = 'fly' in rain ? createSpray(profile, rain.light) : null
   const windsockWind = new T.Vector3()
   const strips: ReturnType<typeof playableAirport>[] = []
   scene.add(landscape.root, plane.root, rain.mesh, peaks, sun, sun.target, contact, ambient)
-  if (marks && spray) {
-    const arrival = playableAirport()
-    const departure = playableAirport(arrival)
+  if (marks && spray && 'fly' in rain) {
+    sun.layers.enable(reflectionLayer)
+    ambient.layers.enable(reflectionLayer)
+    plane.root.traverse((part) => part.layers.enable(reflectionLayer))
+    const arrival = playableAirport(undefined, rain.light, clouds?.transmittance)
+    const departure = playableAirport(arrival, rain.light, clouds?.transmittance)
     departure.root.position.z = 20000
     strips.push(arrival, departure)
     scene.add(arrival.root, departure.root, marks.mesh, spray.mesh)
     rain.mesh.visible = false
     // Keep distant ridges outside the collision region. A fog-colored
     // apron joins the last rolling hills to the base of the range.
-    peaks.scale.setScalar(1.62)
     const apron = new T.Mesh(
       new T.PlaneGeometry(38000, 56000),
       new T.MeshBasicMaterial({ color: 0x798785 }),
@@ -166,10 +179,16 @@ export async function buildWorld(
   }
   let chaseHeading = 0,
     chaseTilt = 0
-  function restoreChase(state: { heading: number; tilt: number; motion: FlightMotion }) {
+  function restoreChase(state: {
+    heading: number
+    tilt: number
+    motion: FlightMotion
+    skin?: AirframeRainSnapshot
+  }) {
     chaseHeading = state.heading
     chaseTilt = state.tilt
     motion.copy(state.motion)
+    skin?.restore(state.skin)
   }
   function chase(sim: FlightSim, dt: number) {
     if (sim.time < 0.1) {
@@ -193,8 +212,10 @@ export async function buildWorld(
     chase(sim, dt)
     marks?.update(sim)
     spray?.step(sim)
+    airflow?.step(sim, motion.time)
+    skin?.step(sim, motion.time)
   }
-  function fly(sim: FlightSim, view: View, previewDt: number, captured = false) {
+  function fly(sim: FlightSim, view: View, previewDt: number, captured = false, training = false) {
     const ac = plane.root
     const { x, y, z } = sim.position
     ac.position.copy(sim.position)
@@ -206,9 +227,11 @@ export async function buildWorld(
     }
     const { time } = motion
     plane.update(time, 0, sim.surfaces, sim.gearState.wheels, motion.phase)
-    peaks.position.set(x * 0.66, 0, z - 1620)
+    peaks.position.set(x * 0.66, 0, z - 1000 * peaks.scale.z)
     sun.target.position.copy(sim.position)
-    sun.position.set(x + 16, y + 9, z - 38)
+    const env = sim.weather.environment
+    const clock = daylightAt(env.hour, time)
+    sun.position.copy(sim.position).addScaledVector(clock.direction, 42)
     const h = sim.height
     contact.visible = h < 16
     contact.position.set(x, terrainAt(x, z) + 0.104, z)
@@ -225,7 +248,7 @@ export async function buildWorld(
         practiceFraming *
         Math.max(1, 1.46 / camera.aspect) *
         Math.min(1, camera.aspect / 1.17),
-      10,
+      6.6,
       48,
     )
     const tilt = clamp(
@@ -240,37 +263,56 @@ export async function buildWorld(
     // Leave room for the control deck on shorter displays.
     const lift = clamp((canvas.clientHeight - 535) / 300)
     camera.lookAt(x, y + radius * (0.008 + 0.044 * lift), z)
-    const env = sim.weather.environment
-    clouds?.update(env)
-    sun.intensity = env.direct
-    sun.color.setHex(0xffd2a0).lerp(overcast, env.cover)
-    ambient.intensity = env.ambient
-    ambient.color.setHex(0xfff6ee).lerp(overcast, env.cover)
-    ambient.groundColor.setHex(0xbaa996).lerp(wetGround, env.cover)
+    // A paused weather edit can be painted before the next physics tick.
+    motion.updateStorm(sim, camera.position)
+    const pulse = motion.storm.flash
+    clouds?.update(env, clock, pulse, camera, renderer, time, motion.rain)
+    sun.intensity = env.direct * clock.direct + 1.8 * pulse
+    sun.color
+      .setHex(0xfff4df)
+      .lerp(dusk, clock.twilight)
+      .lerp(moon, 1 - clock.daylight)
+      .lerp(overcast, Math.max(env.cover, pulse))
+    ambient.intensity = env.ambient * (0.18 + 0.82 * clock.daylight) + 2.6 * pulse
+    ambient.color
+      .setHex(0xfff6ee)
+      .lerp(overcast, env.cover)
+      .lerp(moon, 1 - clock.daylight)
+    ambient.groundColor
+      .setHex(0xbaa996)
+      .lerp(wetGround, env.cover)
+      .lerp(moon, 1 - clock.daylight)
     renderer.toneMappingExposure = env.exposure
     for (const strip of strips) {
       sim.weather.sample(-34, 6.1, strip.root.position.z - 61, time, sim.wind, windsockWind)
-      strip.update(time, env.waterMm, windsockWind)
+      strip.update(time, sim.film, windsockWind)
     }
-    // The distant peaks have dry haze baked into their colors. Apply only
-    // the extra loss of contrast from rain at the nearest ridge (~8 km).
-    const contrast = Math.exp((clearDensity ** 2 - fog.density ** 2) * 8000 ** 2)
-    peaks.visible = contrast > 0.01
-    peaks.material.opacity = contrast
-    const fading = contrast < 1
-    if (peaks.material.transparent !== fading) {
-      peaks.material.transparent = fading
-      peaks.material.needsUpdate = true
+    if ('fly' in rain) {
+      const eye = camera.position
+      rain.fly(
+        camera,
+        rainAt(env, eye.x, eye.y, eye.z, motion.clouds),
+        motion.wind,
+        sim.velocity,
+        motion.rain,
+        sim,
+        time,
+        clock.direction,
+        clock.daylight,
+        pulse,
+      )
     }
-    if ('fly' in rain) rain.fly(camera, env.rain, motion.wind, sim.velocity, motion.rain)
     spray?.update(sim, camera, time)
-    landscape.update(time, camera, env.fogDensity / clearDensity, sim, spray?.wake)
+    airflow?.update(sim, camera, time, training)
+    skin?.update(sim, camera, time)
+    landscape.update(time, camera, sim, spray?.wake)
     renderer.render(scene, camera)
   }
   async function dispose() {
     renderer.onDeviceLost = () => {}
     landscape.dispose()
     clouds?.dispose()
+    skin?.dispose()
     const resources = new Set<T.Material | T.BufferGeometry | T.Texture>()
     scene.traverse((obj) => {
       if ('geometry' in obj && obj.geometry instanceof T.BufferGeometry) resources.add(obj.geometry)
@@ -289,19 +331,40 @@ export async function buildWorld(
     if (api === 'WebGL 2') canvas.getContext('webgl2')?.getExtension('WEBGL_lose_context')?.loseContext()
   }
   function setDetail(detail: number) {
+    clouds?.setDetail(detail)
     landscape.setDetail(detail)
     rain.setDetail(detail)
     spray?.setDetail(detail)
+    airflow?.setDetail(detail)
+    skin?.setDetail(detail)
   }
   const gpuTimer = new T.GPUTimer(renderer)
   return {
     api,
+    get effects() {
+      if (!airflow || !skin || !spray) return undefined
+      return {
+        streamlines: airflow.training.visible,
+        airflow: { ...airflow.counts },
+        spray: { ...spray.counts },
+        droplets: skin.root.count,
+        wetness: { positive: skin.film.positive.toArray(), negative: skin.film.negative.toArray() },
+      }
+    },
     canvas,
     dispose,
     render,
     fly,
     get chaseState() {
-      return { heading: chaseHeading, tilt: chaseTilt, motion }
+      return {
+        heading: chaseHeading,
+        tilt: chaseTilt,
+        motion,
+        // The HUD only reads motion. Copy the droplet pool on a renderer change.
+        get skin() {
+          return skin?.snapshot()
+        },
+      }
     },
     restoreChase,
     captureStep,

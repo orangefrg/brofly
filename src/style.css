@@ -672,6 +672,14 @@ th:first-child {
   width: 14px;
   height: 14px;
 }
+#streamlines {
+  width: 19px;
+  height: 19px;
+  accent-color: var(--accent);
+}
+#flowKey {
+  margin-top: -6px;
+}
 #referenceTimes {
   display: flex;
   gap: 6px;

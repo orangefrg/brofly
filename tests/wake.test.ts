@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { BufferAttribute, PerspectiveCamera, Vector3 } from 'three'
-import { createCapture, crosswinds } from '../src/capture.ts'
+import { captureTimes, createCapture, crosswinds } from '../src/capture.ts'
 import { profiles } from '../src/quality.ts'
-import { DT, FlightSim } from '../src/simulation.ts'
+import { DT, FlightSim, groundAt } from '../src/simulation.ts'
 import { createSpray } from '../src/spray.ts'
+import { pond, WATER } from '../src/terrain.ts'
 import { Wake } from '../src/wake.ts'
 
 test('the wake uses engine slipstream and the signed strip loads on each wing', () => {
@@ -129,7 +130,7 @@ test('spray starts at each loaded wheel without braking and fades downwind after
   }
 })
 
-test('pauses and backward seeks reproduce the wheel fans exactly', () => {
+test('pauses and backward seeks reproduce the wheel fans and wing sheets exactly', () => {
   const capture = createCapture('approach')
   const effect = createSpray(profiles.balanced)
   const g = effect.mesh.geometry
@@ -140,13 +141,17 @@ test('pauses and backward seeks reproduce the wheel fans exactly', () => {
     return {
       positions: g.attributes.position.array.slice(0, n * 3),
       colors: g.attributes.color.array.slice(0, n * 4),
+      bases: g.attributes.sprayBase.array.slice(0, n),
+      counts: { ...effect.counts },
     }
   }
   const touchdown = frame(101)
   assert.ok(touchdown.positions.length > 0)
   assert.deepEqual(frame(101), touchdown)
   frame(110)
-  assert.equal(frame(100).positions.length, 0)
+  const flare = frame(100)
+  assert.equal(flare.counts.wheel, 0)
+  assert.ok(flare.counts.wing > 0)
   for (let i = 1; i < 30; i++) frame(100 + i / 30)
   assert.deepEqual(frame(101), touchdown)
 })
@@ -156,7 +161,9 @@ test('sustained heavy spray stays in the allocated pool and submits only live qu
   const effect = createSpray(profiles.balanced)
   const { attributes, drawRange, index } = effect.mesh.geometry
   assert.ok(
-    attributes.position instanceof BufferAttribute && attributes.color instanceof BufferAttribute,
+    attributes.position instanceof BufferAttribute &&
+      attributes.color instanceof BufferAttribute &&
+      attributes.sprayBase instanceof BufferAttribute,
   )
   const capacity = attributes.position.count
   for (const t of [102, 104, 108, 112]) {
@@ -168,11 +175,14 @@ test('sustained heavy spray stays in the allocated pool and submits only live qu
     assert.ok(index && drawRange.count <= index.count)
     assert.deepEqual(attributes.position.updateRanges, [{ start: 0, count: vertices * 3 }])
     assert.deepEqual(attributes.color.updateRanges, [{ start: 0, count: vertices * 4 }])
+    assert.deepEqual(attributes.sprayBase.updateRanges, [{ start: 0, count: vertices }])
+    const { wheel, prop, wing } = effect.counts
+    assert.equal(vertices, 4 * (wheel + prop + wing))
     if (t === 102) assert.ok(vertices / 4 > 2000)
   }
 })
 
-test('the six crosswind landings throw spray only from loaded wheels on wet pavement', () => {
+test('the six crosswind landings separate airborne sheets from wheel spray at first contact', () => {
   for (const name of crosswinds) {
     const capture = createCapture(name)
     const effect = createSpray(profiles.balanced)
@@ -180,10 +190,11 @@ test('the six crosswind landings throw spray only from loaded wheels on wet pave
     function draw(time: number) {
       capture.advanceTo(time, effect.step)
       effect.update(capture.sim, camera)
-      return effect.mesh.geometry.drawRange.count / 6
+      return effect.counts.wheel
     }
     const contactTick = name.startsWith('east') ? 12095 : 12096
     assert.equal(draw((contactTick - 1) * DT), 0, name)
+    assert.equal(effect.counts.wing > 0, depth > 0, name)
     assert.equal(draw(contactTick * DT) > 0, depth > 0, name)
     draw(100.825)
     const first = capture.snapshot()
@@ -200,6 +211,100 @@ test('the six crosswind landings throw spray only from loaded wheels on wet pave
       name,
     )
     assert.equal(draw(capture.duration), 0, name)
+    assert.equal(effect.mesh.geometry.drawRange.count, 0, name)
     assert.equal(capture.sim.end?.title, 'Arrived', name)
   }
+})
+
+// Hold a loaded wing one metre above wheel contact. Only the solver's
+// footprint can disturb water here. Braking and tire speed are irrelevant.
+function lowPass(x: number, z: number, rain: number, prop = 32, left = 6200, right = 6200) {
+  const sim = new FlightSim(true)
+  sim.position.set(x, groundAt(x, z) + 2.35, z)
+  sim.wind.setScalar(0)
+  sim.weather.rain = rain
+  sim.water.reset(sim)
+  sim.time = DT
+  sim.aero.propwash = prop
+  sim.wingLoads.left = left
+  sim.wingLoads.right = right
+  sim.film.step(sim, DT)
+  sim.wake.step(sim)
+  sim.gearState.evaluate(sim, DT)
+  assert.ok(sim.gearState.wheels.every((wheel) => !wheel.contact))
+  const effect = createSpray(profiles.low)
+  effect.update(sim, camera)
+  assert.equal(effect.counts.wheel, 0)
+  const { attributes, drawRange } = effect.mesh.geometry
+  const drops = Array.from({ length: drawRange.count / 6 }, (_, i) => {
+    const j = 4 * i
+    const p = attributes.position
+    return {
+      x: (p.getX(j) + p.getX(j + 2)) / 2,
+      y: (p.getY(j) + p.getY(j + 2)) / 2,
+      z: (p.getZ(j) + p.getZ(j + 2)) / 2,
+      base: attributes.sprayBase.getX(j),
+      opacity: attributes.color.getW(j),
+    }
+  })
+  return { sim, drops, counts: effect.counts }
+}
+
+test('slipstream and wing sheets depend on the local pavement, grass or soil film', () => {
+  const strengths = []
+  for (const x of [0, 40, 118]) {
+    assert.equal(lowPass(x, -600, 0).drops.length, 0)
+    const { drops, counts } = lowPass(x, -600, 1)
+    assert.ok(counts.prop && counts.wing)
+    assert.ok(drops.some((p) => p.x < x - 2) && drops.some((p) => p.x > x + 2))
+    assert.ok(drops.some((p) => Math.abs(p.x - x) < 1))
+    strengths.push(drops.reduce((sum, p) => sum + p.opacity, 0))
+  }
+  const [pavement, grass, soil] = strengths
+  assert.ok(pavement > soil && soil > grass && grass > 0)
+  const prop = lowPass(0, -600, 1, 32, 0, 0)
+  assert.ok(prop.counts.prop && !prop.counts.wing)
+  assert.ok(prop.drops.every((p) => Math.abs(p.x) < 1 && p.z > -600))
+  const asymmetric = lowPass(0, -600, 1, 0, -2000, 6200)
+  assert.ok(asymmetric.counts.wing && !asymmetric.counts.prop)
+  assert.ok(asymmetric.drops.every((p) => p.x > 2))
+})
+
+test('open water emits at the displaced surface without rainfall or a wheel strike', () => {
+  const { sim, drops, counts } = lowPass(pond.x, pond.z, 0)
+  assert.ok(counts.prop && counts.wing)
+  for (const p of drops) {
+    assert.ok(Math.abs(p.base - sim.water.heightAt(p.x, p.z, sim.time)) < 0.001)
+    assert.ok(p.y > p.base && p.y < p.base + 0.05)
+  }
+  const capture = createCapture('skim')
+  const effect = createSpray(profiles.balanced)
+  capture.advanceTo(4.8, effect.step)
+  effect.update(capture.sim, camera)
+  assert.equal(capture.sim.end, null)
+  assert.equal(effect.counts.wheel, 0)
+  assert.ok(effect.counts.wing > 0)
+  const { attributes, drawRange } = effect.mesh.geometry
+  for (let i = 0; i < drawRange.count / 6; i++)
+    assert.ok(Math.abs(attributes.sprayBase.getX(i * 4) - WATER) < 0.15)
+})
+
+test('free rolling, liftoff and gear-up flight leave distinct spray sources', () => {
+  const effect = createSpray(profiles.balanced)
+  const takeoff = createCapture('wet-takeoff')
+  takeoff.advanceTo(captureTimes['wet-takeoff'], effect.step)
+  effect.update(takeoff.sim, camera)
+  assert.equal(takeoff.sim.input.brake, 0)
+  assert.ok(effect.counts.wheel && effect.counts.prop && effect.counts.wing)
+  takeoff.advanceTo(20, effect.step)
+  effect.update(takeoff.sim, camera)
+  assert.equal(effect.mesh.geometry.drawRange.count, 0)
+  const pass = createCapture('low-pass')
+  pass.advanceTo(captureTimes['low-pass'], effect.step)
+  effect.update(pass.sim, camera)
+  assert.equal(effect.counts.wheel, 0)
+  assert.ok(effect.counts.wing > 0)
+  pass.advanceTo(pass.duration, effect.step)
+  effect.update(pass.sim, camera)
+  assert.equal(effect.mesh.geometry.drawRange.count, 0)
 })

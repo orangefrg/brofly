@@ -1,10 +1,21 @@
 import * as T from 'three/webgpu'
-import { cameraPosition, modelPosition, positionGeometry, positionLocal, vec3 } from 'three/tsl'
+import {
+  cameraPosition,
+  float,
+  materialOpacity,
+  modelPosition,
+  positionGeometry,
+  positionLocal,
+  smoothstep,
+  vec3,
+} from 'three/tsl'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { random } from './alpine.ts'
 import { wheelPoints } from './gear.ts'
 import { groundAt } from './terrain.ts'
 import { aggregate, wetPavement } from './airport-pavement.ts'
+import type { GroundFilm } from './film.ts'
+import type { RainLight } from './rain.ts'
 
 // Adjacent planes must meet at the same height, even from a grazing angle.
 const pavementHeight = groundAt(0, 0)
@@ -234,15 +245,20 @@ function lampMap() {
   })
 }
 
-function lampMaterial(map: T.Texture, reflection: boolean) {
+function lampMaterial(map: T.Texture, transmittance: T.Node<'float'>, reflection?: T.Node<'float'>) {
   const material = new T.MeshBasicNodeMaterial({
     map,
+    fog: false,
     transparent: true,
     depthWrite: false,
     blending: T.AdditiveBlending,
     side: T.DoubleSide,
     forceSinglePass: true,
   })
+  // Additive blending already sees the haze behind the glow. Fade only
+  // the extra light, and break up each streak where the pavement is dry.
+  const intensity = reflection ? materialOpacity.min(reflection) : materialOpacity
+  material.opacityNode = intensity.mul(transmittance)
   // The instances translate a unit quad. Face each lamp toward the eye, then
   // project the virtual bulb 0.48 m below the film onto the runway plane.
   const center = positionLocal.sub(positionGeometry)
@@ -263,12 +279,22 @@ function lampMaterial(map: T.Texture, reflection: boolean) {
       .lessThan(19)
       .and(positionLocal.z.add(550).abs().lessThan(550))
   } else {
-    material.positionNode = center.add(across.mul(2.7)).add(vec3(0, positionGeometry.y.mul(2.35), 0))
+    // Limit the halo's angular size when the chase camera passes through
+    // the row of threshold lights at eye level.
+    const scale = smoothstep(0, 9, eye.length()).mul(0.92).add(0.08)
+    const halo = across.mul(2.7).add(vec3(0, positionGeometry.y.mul(2.35), 0))
+    material.positionNode = center.add(halo.mul(scale))
   }
   return material
 }
 
-function lighting(root: T.Group, bloom: T.Texture, playable = false) {
+function lighting(
+  root: T.Group,
+  bloom: T.Texture,
+  transmittance?: T.Node<'float'>,
+  reflection?: T.Node<'float'>,
+) {
+  const playable = transmittance !== undefined
   // Two instanced batches for all lamps and their wet reflections.
   const lights: { x: number; z: number; color: number; mirror: boolean }[] = []
   function lamp(x: number, z: number, color: number, mirror = true) {
@@ -285,7 +311,7 @@ function lighting(root: T.Group, bloom: T.Texture, playable = false) {
       for (let i = 2; i < 7; i++) for (const s of [-1, 1]) lamp(i * s * 2, z, 0xffe5b8, false)
   }
   const glowM = playable
-    ? lampMaterial(bloom, false)
+    ? lampMaterial(bloom, transmittance)
     : new T.MeshBasicMaterial({
         map: bloom,
         transparent: true,
@@ -296,7 +322,7 @@ function lighting(root: T.Group, bloom: T.Texture, playable = false) {
   const glows = new T.InstancedMesh(new T.PlaneGeometry(), glowM, lights.length)
   const mirrors = new T.InstancedMesh(
     new T.PlaneGeometry(1, 1, 1, playable ? 2 : 1),
-    playable ? lampMaterial(bloom, true) : glowM,
+    playable ? lampMaterial(bloom, transmittance, reflection) : glowM,
     lights.length,
   )
   const m = new T.Matrix4(),
@@ -416,10 +442,14 @@ function mapsForFlight() {
 }
 
 // Both strips can share the texture allocation. Weather and cloth are local.
-export function playableAirport(shared?: { maps: ReturnType<typeof mapsForFlight> }) {
+export function playableAirport(
+  shared?: { maps: ReturnType<typeof mapsForFlight> },
+  light?: RainLight,
+  transmittance: T.Node<'float'> = float(1),
+) {
   const maps = shared?.maps ?? mapsForFlight()
   const root = new T.Group()
-  const pavement = wetPavement(maps)
+  const pavement = wetPavement(maps, light)
   // Leave the centre open to avoid overdraw and depth fighting at altitude.
   const margins = [-18, 18].map((x) => new T.PlaneGeometry(2, 1100).translate(x, 0, 0))
   const shoulder = new T.Mesh(mergeGeometries(margins), pavement.shoulder)
@@ -433,11 +463,11 @@ export function playableAirport(shared?: { maps: ReturnType<typeof mapsForFlight
   const sock = windsock(maps.fabric)
   root.add(runway(pavement.runway), shoulder, apron, sock.cloth)
   buildings(root, true)
-  const mirrors = lighting(root, maps.bloom, true)
+  const mirrors = lighting(root, maps.bloom, transmittance, pavement.reflection)
   mirrors.name = 'Lamp reflections'
   mirrors.visible = false
-  function update(time: number, waterMm: number, wind: T.Vector3) {
-    const film = pavement.setWater(waterMm)
+  function update(time: number, water: GroundFilm | number, wind: T.Vector3) {
+    const film = pavement.setWater(time, water)
     mirrors.visible = film > 0
     mirrors.material.opacity = film
     sock.update(time, wind)

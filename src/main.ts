@@ -10,6 +10,7 @@ import {
 } from './quality'
 import { openDisplay, download, exportJSON, type Display } from './graphics'
 import { createReplay, sceneTitles, sceneName } from './replay'
+import { reduceFlashes, savedConditions } from './conditions'
 import { defaultView, clamp, type View } from './flight'
 import { DT, KT } from './simulation'
 import { measure, WARMUP, type World, type Result } from './benchmark'
@@ -26,7 +27,10 @@ const api = select('api'),
 const url = new URLSearchParams(location.search)
 let forceGL = url.get('backend') === 'webgl'
 let mode = initialMode(url.get('quality'))
-let replay = createReplay(sceneName(url.get('scene')))
+const reducedFlash = reduceFlashes(savedConditions()?.sky?.reducedFlash)
+const training = byId('streamlines') as HTMLInputElement
+training.checked = url.get('streamlines') === '1'
+let replay = createReplay(sceneName(url.get('scene')), reducedFlash, training.checked)
 let display: Display | undefined
 const sceneMenu = select('scene')
 for (const [value, title] of Object.entries(sceneTitles)) sceneMenu.add(new Option(title, value))
@@ -184,6 +188,7 @@ function animate(now: number) {
   dirty = false
 }
 function configureReplay(keepView = false) {
+  byId('trainingField').hidden = byId('flowKey').hidden = replay.scripted
   const director = select('camera').options[0]
   director.disabled = director.hidden = !replay.scripted
   const name = sceneTitles[replay.name]
@@ -194,8 +199,8 @@ function configureReplay(keepView = false) {
 }
 sceneMenu.onchange = () => {
   const previous = replay
-  replay = createReplay(sceneName(sceneMenu.value))
-  const compare = previous.crosswind && replay.crosswind
+  replay = createReplay(sceneName(sceneMenu.value), reducedFlash, training.checked)
+  const compare = replay.comparison !== null && previous.comparison === replay.comparison
   configureReplay(compare)
   const link = new URL(location.href)
   link.searchParams.set('scene', replay.name)
@@ -242,7 +247,7 @@ sky.onpointermove = (e) => {
   if (other) {
     const dist = (a: PointerEvent) =>
       Math.max(1, Math.hypot(other.clientX - a.clientX, other.clientY - a.clientY))
-    view.zoom = clamp((view.zoom * dist(old)) / dist(e), 0.62, 2)
+    view.zoom = clamp((view.zoom * dist(old)) / dist(e), replay.scripted ? 0.62 : 0.335, 2)
   } else {
     view.yaw -= (e.clientX - old.clientX) * 0.006
     view.elevation = clamp(view.elevation + (e.clientY - old.clientY) * 0.005, -0.48, 1.1)
@@ -256,10 +261,19 @@ sky.onlostpointercapture = (e) => {
 sky.onwheel = (e) => {
   e.preventDefault()
   if (!running) {
-    view.zoom = clamp(view.zoom * Math.exp(e.deltaY * 0.001), 0.62, 2)
+    view.zoom = clamp(view.zoom * Math.exp(e.deltaY * 0.001), replay.scripted ? 0.62 : 0.335, 2)
     setView(view)
   }
 }
+function applyTraining() {
+  replay.setTraining(training.checked)
+  const link = new URL(location.href)
+  if (training.checked) link.searchParams.set('streamlines', '1')
+  else link.searchParams.delete('streamlines')
+  history.replaceState(null, '', link)
+  dirty = true
+}
+training.onchange = applyTraining
 document.onkeydown = (e) => {
   if (panel.open || running || loading) return
   if (
@@ -270,6 +284,15 @@ document.onkeydown = (e) => {
     setPlaying(!playing)
   }
   if (e.key.toLowerCase() === 'c') configureReplay()
+  if (!replay.scripted && e.code === 'KeyV' && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    training.checked = !training.checked
+    applyTraining()
+    message(
+      training.checked
+        ? 'Cyan · attached flow   /   Amber · separated flow'
+        : 'Training streamlines off',
+    )
+  }
 }
 if (!document.fullscreenEnabled) byId('full').hidden = true
 byId('full').onclick = () =>
@@ -519,7 +542,7 @@ byId('frameData').onclick = () => {
     scene: replay.scene,
     recording: replay.name,
     seconds: time,
-    view,
+    view: replay.camera(view),
     graphics: display.info(),
     viewport: [sky.clientWidth, sky.clientHeight],
     dpr: devicePixelRatio,

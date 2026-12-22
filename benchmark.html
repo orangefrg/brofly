@@ -162,6 +162,11 @@
         <div id="framePanel" hidden>
           <p class="note" id="frameSpec"></p>
           <div id="referenceTimes" aria-label="Reference frames"></div>
+          <label class="field" id="trainingField">
+            Training streamlines (V)
+            <input type="checkbox" id="streamlines" aria-describedby="flowKey" />
+          </label>
+          <p class="note" id="flowKey">Cyan follows attached airflow. Amber shows separation.</p>
           <p class="note" id="frameDetails"></p>
           <div class="actions">
             <button id="frameData">Export JSON</button>

@@ -126,6 +126,7 @@ export async function openDisplay(
       requested: mode,
       profile: world.profile.id,
       backend: world.api,
+      effects: world.effects,
       width: world.canvas.width,
       height: world.canvas.height,
       scale: quality.scale,
