@@ -1,5 +1,51 @@
 # Pine Bend · Graphics baselines
 
+## Stage 3
+
+### Grass and tree motion
+
+The [west wind recording](http://127.0.0.1:4173/benchmark.html?scene=grove-west&quality=balanced) keeps the plane parked for 30 seconds near the alders. The riverbank flight moves the camera along the shore for eight seconds. The production build ran in the Codex in-app browser on Mac. Balanced used a 1147 × 914 viewport at 2× and drew 1148 × 915 pixels. Runs are listed in order with four seconds of warmup per pass.
+
+| Recording | Backend | Average FPS | Lowest 5 s FPS | p95 / p99 interval | Mean CPU submission | Hitches over 100 ms |
+|---|---|---:|---:|---:|---:|---:|
+| [Grove, west wind](baselines/grove-west-v3.json.gz) | WebGPU | 120.00 | 119.8 | 9.2 / 9.3 ms | 1.93 ms | 0 |
+| Grove, west wind | WebGL 2 | 120.00 | 119.8 | 8.5 / 9.3 ms | 2.04 ms | 0 |
+| [Riverbank, east wind](baselines/bank-east-wind-v3.json.gz) | WebGL 2 | 120.00 | 119.8 | 9.2 / 9.3 ms | 2.12 ms | 0 |
+| Riverbank, east wind | WebGPU | 120.00 | 119.8 | 9.2 / 9.3 ms | 2.03 ms | 0 |
+
+Both renderers returned identical flight data for each recording. Recompute the timings with `npm run report -- baselines/grove-west-v3.json.gz baselines/bank-east-wind-v3.json.gz`. Display refresh limits these short desktop tests. Sustained phone performance remains unmeasured.
+
+Compare the tips of the foreground grass and the crown above the cabin. All three frames use the same WebGPU camera at tick 480, four seconds into each recording.
+
+| Condition | Frame | State |
+|---|---|---|
+| 5 m/s from the west, 25% gusts | [West wind](baselines/stage3/grove-west.png) | [JSON](baselines/stage3/grove-west.json) |
+| Still air | [Calm](baselines/stage3/grove-calm.png) | [JSON](baselines/stage3/grove-calm.json) |
+| 5 m/s from the east, 25% gusts | [East wind](baselines/stage3/grove-east.png) | [JSON](baselines/stage3/grove-east.json) |
+
+### Valley flights before the denser grass and stronger tree motion
+
+**Both renderers passed the riverbank and valley flights.** The production build ran in the Codex in-app browser on Mac with a 1280 × 720 viewport at 2×. Balanced drew 1366 × 769 pixels. Each renderer warmed up for four seconds before each timed pass. The table lists the runs in order. The two renderers exported identical end-of-flight data for each recording.
+
+| Flight | Backend | Average FPS | Lowest 5 s FPS | p95 / p99 interval | Mean CPU submission | Hitches over 100 ms |
+|---|---|---:|---:|---:|---:|---:|
+| [Riverbank, east wind](baselines/bank-east-v3.json.gz) · 8 s | WebGPU | 120.00 | 119.8 | 9.1 / 9.3 ms | 1.96 ms | 0 |
+| Riverbank, east wind · 8 s | WebGL 2 | 120.00 | 119.8 | 9.1 / 9.3 ms | 2.17 ms | 0 |
+| [Valley turn](baselines/valley-v3.json.gz) · 14 s | WebGL 2 | 119.92 | 119.6 | 9.2 / 9.3 ms | 2.07 ms | 0 |
+| Valley turn · 14 s | WebGPU | 119.93 | 119.6 | 9.2 / 9.4 ms | 1.71 ms | 0 |
+
+Run `npm run report -- baselines/bank-east-v3.json.gz baselines/valley-v3.json.gz` to recompute the table. Display refresh limits these short, dry desktop runs. The heavy-rain result below, sustained 15-minute flight and physical phone performance still need separate checks.
+
+### Valley reference frames
+
+These Balanced chase views came from the development build at the same resolution. Each JSON file includes the camera, graphics settings and flight state. Follow the [replay instructions](README.md#inspect-the-valley) to repeat them or reverse the riverbank wind.
+
+| Recording | Time | Renderer | Frame | State |
+|---|---:|---|---|---|
+| Valley turn | 8.5 s | WebGL 2 | [Fields and ridge](baselines/stage3/valley.png) | [JSON](baselines/stage3/valley.json) |
+| Village flyover | 4.5 s | WebGPU | [Roofs and shadows](baselines/stage3/village.png) | [JSON](baselines/stage3/village.json) |
+| Riverbank, east wind | 4 s | WebGPU | [Shore and canopy](baselines/stage3/bank-east.png) | [JSON](baselines/stage3/bank-east.json) |
+
 ## Stage 2
 
 ### Denser rain and spray
