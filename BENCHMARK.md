@@ -1,5 +1,43 @@
 # Pine Bend · Graphics baselines
 
+## Stage 2
+
+### Denser rain and spray
+
+At [102 s in heavy rain](http://127.0.0.1:4173/benchmark.html?scene=west-100&quality=balanced&at=reference), the Balanced chase camera at 1366 × 769 now contains about 1,460 streak centres above the pavement plane, up from about 67. This estimate counts projected points before fading and occlusion. The same frame submits 3,107 wheel spray quads, up from 449. The dry replay draws neither effect.
+
+**The new WebGL 2 run missed the 30 FPS target.** WebGPU initialization stalled before creation of the scene, including on the scripted route. The preview recovered via WebGL 2. These are rounded results from the production build in the same in-app browser at Balanced, 1366 × 769. The unchanged scripted workload also ran significantly slower than in the earlier session. The two routes and durations differ, so the measurements cannot isolate the cost of the added particles.
+
+| WebGL 2 run | Average FPS | Lowest 5 s FPS | p95 / p99 interval | Mean CPU submission | Hitches over 100 ms |
+|---|---:|---:|---:|---:|---:|
+| West wind, 100% rain, 120 s | 25.6 | 20.4 | 116.5 / 183.4 ms | 1.43 ms | 236 |
+| Original scripted quick scan, 15 s | 25.1 | 24.0 | 108.4 / 174.2 ms | 0.92 ms | 32 |
+
+### Before increasing particle density
+
+**Both renderers passed the wet approach.** The [paired trace](baselines/west-100-v2.json.gz) covers the [westerly crosswind in 100% rain](http://127.0.0.1:4173/benchmark.html?scene=west-100&quality=balanced&at=reference). On the M1 Pro, the production build ran WebGPU first and WebGL 2 second in the Codex in-app browser. Each pass ran the full 120-second recording after four seconds of warmup. Balanced used a 1366 × 769 viewport and drawing buffer at 1×. The original scripted benchmark follows a different flight path.
+
+| Backend | Average FPS | Lowest 5 s FPS | p95 / p99 interval | Mean CPU submission | Hitches over 100 ms |
+|---|---:|---:|---:|---:|---:|
+| WebGPU | 119.67 | 110.6 | 9.2 / 9.4 ms | 1.63 ms | 2 |
+| WebGL 2 | 120.22 | 119.8 | 9.2 / 9.3 ms | 1.59 ms | 0 |
+
+WebGPU had a 391.7 ms frame interval starting at 68.025 s on final and a 191.7 ms interval starting at 105.384 s on rollout. CPU work on those frames took 1.5 and 1.9 ms respectively. These samples cannot isolate the cause. Both renderers produced identical flight data at the stop on tick 13,939. Run `npm run report -- baselines/west-100-v2.json.gz` to reproduce the table.
+
+The WebGPU-only repeat showed **no hitches over 100 ms**. The results screen reported 120.0 FPS on average, a five-second floor of 118.4 FPS, p95 and p99 of 9.2 and 9.3 ms, and mean CPU submission of 1.68 ms. Both runs preceded the final alignment of the shoulder and apron with the runway. The Low WebGL 2 layout was checked at 844 × 390 and 390 × 844 on desktop.
+
+### Crosswind landings
+
+The [six fixed-input replays](README.md#compare-the-wet-approach) use the same 1.5 m/s headwind and opposite 3 m/s crosswinds. Each pair below gives landing roll and final lateral position in metres. Positive positions are right of the centreline looking north. All six runs ended with **Arrived**.
+
+| Rain | Water | East wind roll | East wind position | West wind roll | West wind position |
+|---|---:|---:|---:|---:|---:|
+| 0% | 0 mm | 241.29 | +2.54 | 241.03 | −0.96 |
+| 50% | 1 mm | 253.59 | +1.06 | 253.37 | +0.31 |
+| 100% | 4 mm | 269.70 | −4.90 | 269.50 | +6.43 |
+
+At 100.825 s only the left main bears load in the east wind and only the right main in the west wind. By 102 s all three wheels carry load. The [wheel tests](tests/wake.test.ts) check emission on the first contact tick, drift, decay and backward seeks. [Propwash on grass](http://127.0.0.1:4173/benchmark.html?scene=verge&quality=balanced&at=reference) isolates the effect of throttle with the brakes held. Physical phone measurements remain open.
+
 ## Stage 1
 
 **Both renderers passed** on the M1 Pro in the Codex in-app browser at 1280 × 720 CSS pixels and 2× device pixel ratio. The 90-second repeat ran WebGL 2 first and WebGPU second, reversing the original order. The earlier 358 ms WebGL 2 hitch did not recur. The 120 FPS ceiling limits what these results tell us about available GPU capacity.
