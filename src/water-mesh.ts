@@ -16,9 +16,11 @@ function geometry(position: Float32Array, flow: Float32Array, index: number[], i
   const g = new T.BufferGeometry()
   g.setAttribute('position', new T.BufferAttribute(position, 3))
   g.setAttribute('stream', new T.BufferAttribute(flow, 4))
+  // Negative values mark the distant reaches for clipping. Only the
+  // displaced patch carries the evolving 0..1 contact foam.
   g.setAttribute(
-    'inset',
-    new T.BufferAttribute(new Float32Array(position.length / 3).fill(inset ? 1 : 0), 1),
+    'contactFoam',
+    new T.BufferAttribute(new Float32Array(position.length / 3).fill(inset ? 0 : -1), 1),
   )
   g.setIndex(index)
   g.computeVertexNormals()
@@ -88,11 +90,12 @@ export function contactMesh() {
   const pos = new Float32Array(size * 3)
   const stream = new Float32Array(size * 4)
   const g = geometry(pos, stream, triangles, true)
-  const { position, normal } = g.attributes
-  for (const a of [position, normal, g.attributes.stream])
+  const { position, normal, contactFoam } = g.attributes
+  for (const a of [position, normal, contactFoam, g.attributes.stream])
     (a as T.BufferAttribute).setUsage(T.DynamicDrawUsage)
   const center = new T.Vector2(Infinity, Infinity)
   const bounds = new T.Vector3(0, 0, 0)
+  let hadFoam = false
   function update(water: Water, time: number, plane: T.Vector3) {
     const { x, y, z } = plane
     const cx = Math.round(x / coarse) * coarse,
@@ -124,15 +127,17 @@ export function contactMesh() {
     }
     if (!bounds.z) return false
     const weight = 1 - fade(28, 62, y - WATER)
+    const active = water.grid.active
     for (let k = 0; k < size; k++) {
       const px = pos[k * 3],
         pz = pos[k * 3 + 2]
       const r2 = (px - x) ** 2 + (pz - z) ** 2
-      let h = WATER
-      if (r2 < 144 && stream[k * 4 + 2] > 0)
-        h += (water.heightAt(px, pz, time) - WATER) * weight * (1 - fade(49, 144, r2))
-      pos[k * 3 + 1] = h
+      const blend = r2 < 144 && stream[k * 4 + 2] > 0 ? weight * (1 - fade(49, 144, r2)) : 0
+      pos[k * 3 + 1] = blend ? WATER + (water.heightAt(px, pz, time) - WATER) * blend : WATER
+      if (active || hadFoam) contactFoam.setX(k, active && blend ? blend * water.grid.foamAt(px, pz) : 0)
     }
+    if (active || hadFoam) contactFoam.needsUpdate = true
+    hadFoam = active
     // Central differences are enough here. Edges have zero displacement.
     for (let k = 0; k < size; k++) {
       const p = 3 * k + 1

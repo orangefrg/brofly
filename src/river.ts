@@ -50,7 +50,9 @@ export function createRiver(
   const distance = positionView.length()
   const close = smoothstep(36, 180, distance).oneMinus()
   const water = smoothstep(0, 0.8, depth)
-  const wake = air.at(p).b
+  const contactFoam = attribute('contactFoam', 'float')
+  const churn = contactFoam.max(0)
+  const wake = air.at(p).b.max(churn)
   const wind = air.wind.length()
   const chop = smoothstep(0, 11, wind)
   const flow = smoothstep(0, 1.6, speed)
@@ -104,8 +106,12 @@ export function createRiver(
     .add(bank.mul(0.42))
     .add(wake.mul(0.34))
     .add(flow.mul(0.085))
-  const foam = smoothstep(0.56, 0.78, pattern.z.add(bubbles.y.mul(0.24)).add(froth.mul(0.13)))
+  // Freshly entrained air leaves a bright broken core even on a still
+  // pond. The grid carries and dissipates it independently of downwash.
+  const grain = pattern.z.add(bubbles.y.mul(0.24))
+  const foam = smoothstep(0.56, 0.78, grain.add(froth.mul(0.13)))
     .mul(froth)
+    .add(churn.sqrt().mul(smoothstep(0.38, 0.7, grain).mul(0.96).add(0.32)))
     .clamp(0, 0.88)
   // The bed shows through the thin water at the shoreline. Reds are
   // absorbed sooner than greens as the underwater path grows longer.
@@ -123,10 +129,7 @@ export function createRiver(
     .mul(shade)
     .mul(sky.shadow(positionLocal).mul(-0.52).add(1))
   const d = p.sub(bounds.xy).abs()
-  const uncovered = d.x
-    .max(d.y)
-    .greaterThanEqual(bounds.z)
-    .or(attribute('inset', 'float').greaterThan(0))
+  const uncovered = d.x.max(d.y).greaterThanEqual(bounds.z).or(contactFoam.greaterThanEqual(0))
 
   const scale = { low: 0, balanced: 0, high: 0.33, ultra: 0.5 }[profile.id]
   const mirror = scale ? reflector({ resolutionScale: scale, bounces: false, depth: true }) : null

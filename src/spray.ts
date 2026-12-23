@@ -8,10 +8,10 @@ import type { RainLight } from './rain.ts'
 import { DT, type FlightSim } from './simulation.ts'
 import { bedAt, groundAt, rng, WATER } from './terrain.ts'
 import { Wake } from './wake.ts'
-import { waterSample } from './water.ts'
+import { flowAt, waterSample } from './water.ts'
 
 const lifetime = 1.2
-type Source = 'wheel' | 'prop' | 'wing'
+type Source = 'wheel' | 'prop' | 'wing' | 'water'
 
 // Use the same runway/apron, lawn, rough field and bank masks that the
 // tires ride. Unmown fields approximate exposed soil between crop rows.
@@ -45,10 +45,10 @@ function plumeTexture() {
 // even when a replay seek advances through touchdown without drawing a frame.
 export function createSpray(profile: QualityProfile, rain?: RainLight) {
   const layers = { low: 1, balanced: 2, high: 3, ultra: 4 }[profile.id]
-  // Each layer has up to seven particles per tire plus one mist/drop
-  // pair in the slipstream and one pair under each wing per tick.
+  // Open-water jets reuse the tire budget. On a bank or during an impact
+  // burst the ring recycles its oldest droplets first.
   const capacity = Math.ceil(lifetime / DT) * layers * (3 * 7 + 3 * 2)
-  const counts = { wheel: 0, prop: 0, wing: 0 }
+  const counts = { wheel: 0, prop: 0, wing: 0, water: 0 }
   const particles = Array.from({ length: capacity }, () => ({
     source: 'wheel' as Source,
     birth: 0,
@@ -94,7 +94,7 @@ export function createSpray(profile: QualityProfile, rain?: RainLight) {
   // several metres below the runway, and the banks rise on either side.
   material.opacityNode = smoothstep(0, 0.085, positionWorld.y.sub(attribute('sprayBase', 'float')))
   const mesh = new T.Mesh(geometry, material)
-  mesh.name = 'Wheel and airflow spray'
+  mesh.name = 'Wheel, airflow and water spray'
   mesh.frustumCulled = mesh.visible = false
   mesh.renderOrder = 10
 
@@ -107,10 +107,12 @@ export function createSpray(profile: QualityProfile, rain?: RainLight) {
   const up = new T.Vector3()
   const patch = new T.Vector3()
   const water = waterSample()
+  const stream = { x: 0, z: 0, depth: 0, foam: 0 }
   let flight: FlightSim | undefined
   let last = 0
   let random = rng(4136)
   let scatter = rng(7019)
+  let splash = rng(1598)
   let cursor = 0
   let count = 0
   let warmed = false
@@ -226,6 +228,77 @@ export function createSpray(profile: QualityProfile, rain?: RainLight) {
     }
   }
 
+  // Share the jet budget across wetted sections by impulse. Hydrostatic
+  // support alone cannot throw a plume. Each sample launches a fine mist
+  // and a heavier droplet from both sides of the moving contact.
+  function impacts(sim: FlightSim) {
+    const { contacts } = sim.hydro
+    if (!contacts.length) return
+    const weight = (c: (typeof contacts)[number]) =>
+      Math.sqrt(c.impulse.length()) * clamp((c.velocity.length() - 0.6) / 10)
+    let total = 0
+    for (const c of contacts) total += weight(c)
+    if (!total) return
+    // A terminal impact has only one tick to seed its entire plume.
+    // Launch coherent fingers of heavier drops through a low mist skirt.
+    const burst = sim.end?.title === 'Crash'
+    const jets = Math.ceil(layers * detail * (burst ? 44 + Math.min(32, total) : Math.min(5, total)))
+    const stride = total / jets
+    let sample = splash() * stride
+    for (const c of contacts) {
+      const share = weight(c)
+      sample -= share
+      if (sample >= 0) continue
+      const { point, velocity, sink } = c
+      const { x, y, z } = point
+      const speed = Math.hypot(velocity.x, velocity.z)
+      const fx = speed > 0.1 ? velocity.x / speed : Math.sin(sim.heading)
+      const fz = speed > 0.1 ? velocity.z / speed : -Math.cos(sim.heading)
+      const lift = Math.min(16, 0.22 * speed + 1.2 * sink)
+      const width = c.part === 'wheel' ? 0.065 : 0.32
+      const intensity = burst ? 1 : clamp(share / 3)
+      sim.weather.sample(x, y, z, sim.time, sim.wind, air)
+      air.add(wake.sample(x, z, current))
+      flowAt(x, z, stream)
+      for (; sample < 0; sample += stride) {
+        const jet = burst ? 0.3 + 0.85 * splash() : 1
+        const sweep = burst ? 0.8 * (splash() - 0.48) : 0.08 + 0.3 * splash()
+        const reach = 0.35 + 0.95 * splash()
+        const travel = (splash() - 0.5) * DT
+        for (let j = 0; j < (burst ? 14 : 4); j++) {
+          const p = launch('water', sim, y)
+          const mist = j < 2
+          const sign = j % 2 ? 1 : -1
+          const offset = sign * width * (0.45 + 0.55 * splash())
+          // Resolve each impact fan from a foamy base to the outer
+          // ballistic fringe. Mist decelerates before the heavier drops.
+          const radial = burst ? (mist ? 0.55 : 0.18 + 0.13 * (j >> 1)) : 1
+          const side = sign * lift * radial * (reach + 0.12 * splash())
+          const along = radial * (Math.min(speed, 42) * sweep + sink * (splash() - 0.5) * 0.22)
+          p.origin.set(
+            x - fz * offset + velocity.x * travel,
+            y + 0.06,
+            z + fx * offset + velocity.z * travel,
+          )
+          const rise = burst ? jet + 0.08 * splash() : 0.34 + 0.9 * splash()
+          p.velocity.set(
+            stream.x + fx * along - fz * side,
+            lift * radial * rise,
+            stream.z + fz * along + fx * side,
+          )
+          p.dragTime = mist ? 0.17 + 0.11 * splash() : 0.46 + 0.38 * splash()
+          const size = splash()
+          p.radius = mist ? 0.1 + width * size * 0.58 : 0.01 + size ** 2 * (burst ? 0.085 : 0.031)
+          p.growth = mist ? 0.55 + lift * (burst ? 0.075 : 0.14) : 0
+          const opacity = mist
+            ? (burst ? 0.75 : 0.24) / (layers * detail)
+            : 0.98 / Math.sqrt(layers * detail)
+          p.opacity = clamp(intensity * opacity)
+        }
+      }
+    }
+  }
+
   function step(sim: FlightSim, time = sim.time) {
     // Live downwash belongs to the solver and also drives the water surface.
     // Only the parked preview has a separate disposable trail.
@@ -236,11 +309,13 @@ export function createSpray(profile: QualityProfile, rain?: RainLight) {
       count = cursor = 0
       random = rng(4136)
       scatter = rng(7019)
+      splash = rng(1598)
     } else if (sim.time === last) return
     last = sim.time
     if (!sim.time) return
     tires(sim)
     if (wake.active) sheets(sim)
+    impacts(sim)
   }
 
   function update(sim: FlightSim, camera: T.Camera, time = sim.time) {
@@ -248,10 +323,11 @@ export function createSpray(profile: QualityProfile, rain?: RainLight) {
     right.set(1, 0, 0).applyQuaternion(camera.quaternion)
     up.set(0, 1, 0).applyQuaternion(camera.quaternion)
     let drawn = 0
-    counts.wheel = counts.prop = counts.wing = 0
+    counts.wheel = counts.prop = counts.wing = counts.water = 0
+    const now = sim.waterTime
     for (let i = 0; i < count; i++) {
       const p = particles[(cursor + capacity - 1 - i) % capacity]
-      const age = sim.time - p.birth
+      const age = now - p.birth
       if (age >= lifetime) {
         count = i
         break
@@ -273,13 +349,12 @@ export function createSpray(profile: QualityProfile, rain?: RainLight) {
       if (opacity < 0.5 / 255) continue
       // Elongate sheets along the surface jet. Individual drops streak
       // along their apparent motion during a short camera exposure.
-      const sheet = p.source !== 'wheel' && p.growth > 0
+      const sheet = (p.source === 'prop' || p.source === 'wing') && p.growth > 0
       if (sheet) relative.set(p.velocity.x, 0, p.velocity.z).normalize()
       else {
-        relative
-          .copy(p.velocity)
-          .lerp(p.wind, dt / p.dragTime)
-          .sub(sim.velocity)
+        relative.copy(p.velocity).lerp(p.wind, dt / p.dragTime)
+        // The chase camera stops with the aircraft at a terminal impact.
+        if (now === sim.time) relative.sub(sim.velocity)
         relative.y -= 9.81 * dt
       }
       const rx = relative.dot(right)

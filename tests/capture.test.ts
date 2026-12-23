@@ -248,17 +248,78 @@ test('the low pass pulls away from a wet runway without touching it', () => {
   assert.equal(capture.snapshot().touchdown, null)
 })
 
-test('one main wheel skims the river and triggers the current water-impact outcome', () => {
-  const { reference, end } = play('skim', 60)
-  assert.equal(reference.outcome, null)
+test('the right main skims the river, then both mains lift clear without a touchdown', () => {
+  const c = createCapture('skim')
+  c.advanceTo(captureTimes.skim)
+  const reference = c.snapshot()
   assert.ok(reference.wheels.every((w) => w.waterClearanceM !== null && w.waterClearanceM > 0))
-  assert.equal(end.tick, reference.tick + 1)
-  const [left, right, nose] = end.wheels.map((w) => w.waterClearanceM)
+  assert.deepEqual(reference.waterImpulseNs, [0, 0, 0])
+  c.advanceTo((reference.tick + 1) * DT)
+  const first = c.snapshot()
+  const [left, right, nose] = first.wheels.map((w) => w.waterClearanceM)
   assert.ok(left !== null && left > 0 && nose !== null && nose > 0)
   assert.ok(right !== null && right < 0 && right > -0.01)
-  assert.equal(end.waterImpulseNs, null)
-  assert.equal(end.outcome?.title, 'Crash')
-  assert.match(end.outcome.detail, /Water impact/)
+  assert.deepEqual(
+    first.waterContacts.map((c) => c.wheel),
+    [1],
+  )
+  assert.ok(first.waterContacts[0].entryFraction > 0 && first.waterContacts[0].entryFraction < 1)
+  assert.ok(first.waterImpulseNs[1] > 0 && first.waterImpulseNs[2] > 0)
+  c.advanceTo(5)
+  assert.deepEqual(
+    c.snapshot().waterContacts.map((c) => c.wheel),
+    [0, 1],
+  )
+  c.advanceTo(c.duration, (sim) => {
+    assert.equal(sim.grounded, false)
+    assert.ok(sim.gearState.wheels.every((w) => !w.contact && !w.load))
+  })
+  const end = c.snapshot()
+  assert.equal(end.touchdown, null)
+  assert.equal(end.outcome, null)
+  assert.equal(end.waterContacts.length, 0)
+  assert.ok(end.heightM > 2 && end.velocity[1] > 3)
+  assert.ok(end.waterImpulseNs[1] > 100)
+  assert.deepEqual(
+    end.waterReactionNs,
+    end.waterImpulseNs.map((n) => -n),
+  )
+  c.advanceTo(first.time)
+  assert.deepEqual(c.snapshot(), first)
+})
+
+test('seeking through the splash evolves the wake but freezes the flight at impact', () => {
+  const c = createCapture('water-impact')
+  c.advanceTo(captureTimes['water-impact'])
+  const splash = c.snapshot()
+  assert.equal(splash.outcome?.title, 'Crash')
+  assert.match(splash.outcome.detail, /water impact/)
+  assert.ok(splash.waterTime > splash.time && splash.waterImpulseNs[1] > 100)
+  const { pointM } = splash.waterContacts[0]
+  const wave = () => c.sim.water.grid.sample(pointM[0], pointM[2])
+  const height = wave()
+  assert.ok(Math.abs(height) > 0.001)
+  c.advanceTo(c.duration, () => assert.fail('aircraft advanced after impact'))
+  const end = c.snapshot()
+  assert.notEqual(height, wave())
+  assert.ok(Math.abs(end.waterTime - end.time - 2) < 1e-8)
+  for (const key of [
+    'time',
+    'position',
+    'velocity',
+    'orientation',
+    'fuelKg',
+    'outcome',
+    'waterImpulseNs',
+  ] as const)
+    assert.deepEqual(end[key], splash[key])
+  c.advanceTo(captureTimes['water-impact'])
+  assert.deepEqual(c.snapshot(), splash)
+  assert.equal(height, wave())
+  c.advanceTo(0)
+  assert.equal(c.sim.end, null)
+  assert.equal(c.sim.water.grid.active, false)
+  assert.ok(c.sim.hydro.impulse.length() === 0 && c.sim.waterTime === 0)
 })
 
 test('a backward seek replays each step and exported data cannot alter the recording', () => {

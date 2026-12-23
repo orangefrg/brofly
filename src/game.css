@@ -819,6 +819,35 @@ dialog::backdrop {
   backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);
 }
+/* Keep the crash or ditching visible until its wake has played out. */
+dialog.settling {
+  margin: auto auto var(--bottom);
+  width: fit-content;
+  background: var(--glass);
+}
+dialog.settling::backdrop {
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+dialog.settling .sheet {
+  display: flex;
+  align-items: center;
+  padding: 8px 8px 8px 20px;
+  gap: 18px;
+}
+dialog.settling h2 {
+  margin: 0;
+  font-size: 18px;
+}
+dialog.settling .sheet > :not(h2, #retry),
+body:has(dialog.settling) #game > :not(#sky, .shade, #load) {
+  display: none;
+}
+dialog:not(.settling) #retry {
+  width: 100%;
+  border-radius: 13px;
+}
 .sheet {
   padding: 30px;
 }
@@ -857,9 +886,11 @@ dl {
   flex: 1;
   padding: 0 6px;
 }
+.row #riverPractice,
 .row #stalls {
   flex-basis: 100%;
 }
+#riverPractice span,
 #stalls span,
 #powerSummary,
 #conditions summary span {

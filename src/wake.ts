@@ -72,7 +72,9 @@ export class Wake {
     this.flight = sim
     this.preview = preview
 
-    const emit = preview || Math.round(sim.time / DT) % stride === 1
+    // Fractional solver steps must not emit several copies of one packet.
+    const tick = Math.round(sim.time / DT)
+    const emit = preview || (tick % stride === 1 && Math.abs(sim.time - tick * DT) < 1e-6)
     const height = emit ? sim.height : Infinity
     if (height < 15) {
       if (preview) {

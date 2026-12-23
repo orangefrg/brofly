@@ -78,6 +78,8 @@ el('graphicsReport').onclick = () => {
 }
 const clock = (t: number) => Math.floor(t / 60) + ':' + String(Math.floor(t % 60)).padStart(2, '0')
 const heading = (v: number) => String((Math.round(v) + 360) % 360 || 360).padStart(3, '0') + '°'
+type Start = 'departure' | 'approach' | 'river' | 'stalls'
+let start: Start = 'departure'
 let sim = new FlightSim()
 let display: Display | undefined
 let timer = new FlightClock()
@@ -528,11 +530,13 @@ function pause(help = false) {
   const { end } = sim
   label(
     'kicker',
-    sim.spinPractice
-      ? 'Practice · Stalls & spins'
-      : sim.practice
-        ? 'Practice · Pine Bend'
-        : 'Mill Field → Pine Bend',
+    start === 'river'
+      ? 'Practice · River crossing'
+      : sim.spinPractice
+        ? 'Practice · Stalls & spins'
+        : sim.practice
+          ? 'Practice · Pine Bend'
+          : 'Mill Field → Pine Bend',
   )
   label('title', end?.title ?? (help ? 'Flight guide' : 'Flight paused'))
   label(
@@ -565,6 +569,8 @@ function pause(help = false) {
   graphicsHint()
   const guidePanel = el('guide') as HTMLDetailsElement
   guidePanel.open = help
+  el('retry').hidden = !sim.settling
+  menu.classList.toggle('settling', sim.settling)
   menu.showModal()
   menu.scrollTop = 0
   if (help) guidePanel.focus({ preventScroll: true })
@@ -573,6 +579,7 @@ menu.addEventListener('cancel', (e) => e.preventDefault())
 function resume() {
   applyConditions()
   menu.close()
+  menu.classList.remove('settling')
   last = 0
   hudTime = 0
   if (mode !== display?.mode) {
@@ -582,12 +589,17 @@ function resume() {
   display.reset()
   soundState()
 }
-function restart(practice: boolean, spinPractice = false) {
+function restart(from: Start) {
   controls.clear()
   controls.center()
   ended = false
-  started = practice || spinPractice
-  sim = new FlightSim(practice, Number((el('quantity') as HTMLSelectElement).value), spinPractice)
+  start = from
+  started = from !== 'departure'
+  const fuel = Number((el('quantity') as HTMLSelectElement).value)
+  sim =
+    from === 'river'
+      ? FlightSim.riverApproach(fuel)
+      : new FlightSim(from === 'approach', fuel, from === 'stalls')
   updateTrims()
   timer = new FlightClock()
   el('notice').hidden = true
@@ -596,9 +608,11 @@ function restart(practice: boolean, spinPractice = false) {
 el('help').onclick = () => pause(true)
 el('pause').onclick = () => pause()
 el('resume').onclick = resume
-el('restart').onclick = () => restart(false)
-el('practice').onclick = () => restart(true)
-el('stalls').onclick = () => restart(false, true)
+el('retry').onclick = () => restart(start)
+el('restart').onclick = () => restart('departure')
+el('practice').onclick = () => restart('approach')
+el('stalls').onclick = () => restart('stalls')
+el('riverPractice').onclick = () => restart('river')
 el('apply').onclick = el('applyGraphics').onclick = resume
 el('windHud').onclick = () => {
   if (!active()) return
@@ -733,8 +747,17 @@ function instruments() {
 
 function frame(now: number) {
   requestAnimationFrame(frame)
-  if (!display || loading || menu.open || document.hidden) return
+  if (!display || loading || document.hidden) return
   const elapsed = last ? (now - last) * 0.001 : 0
+  if (menu.open) {
+    if (sim.settling) {
+      last = now
+      sim.advanceWater(Math.min(0.55, elapsed))
+      display.world.fly(sim, controls.view, 0, false, training.checked)
+      if (!sim.settling) menu.classList.remove('settling')
+    }
+    return
+  }
   if (elapsed > 0.55 && started) {
     pause()
     return

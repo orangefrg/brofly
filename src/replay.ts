@@ -14,6 +14,9 @@ export const sceneTitles: Record<SceneName, string> = {
   'wet-takeoff': 'Wet takeoff and gear cycle',
   'low-pass': 'Wet runway · low pass',
   skim: 'River skim',
+  'ditch-up': 'Ditching · gear up',
+  'ditch-down': 'Ditching · gear down',
+  'water-impact': 'Pond · severe impact',
   'river-bend': 'River · bridge and bend',
   'pond-calm': 'Meadow pond · calm',
   'pond-wind': 'Meadow pond · crosswind',
@@ -45,7 +48,7 @@ export const sceneName = (value: string | null): SceneName =>
 export function createReplay(name: SceneName, reducedFlash = false, training = false) {
   const scripted = name === 'scripted'
   const crosswind = crosswinds.some((scene) => scene === name)
-  const groups = ['bank', 'grove', 'cloud', 'storm', 'pond', 'stall'] as const
+  const groups = ['ditch', 'bank', 'grove', 'cloud', 'storm', 'pond', 'stall'] as const
   const comparison = crosswind
     ? 'landing'
     : (groups.find((group) => name === group || name.startsWith(group + '-')) ?? null)
@@ -54,6 +57,9 @@ export function createReplay(name: SceneName, reducedFlash = false, training = f
   if (name === 'walkaround') references.push(0.5, 3, 9, 10, 19, 31)
   if (name === 'wet-takeoff') references.push(2, 18, 20, 22, 24.5, 27)
   if (name === 'low-pass') references.push(2, 6, 10.5)
+  if (name === 'skim') references.push(587 / 120, 5.1, 5.45, 6.75)
+  if (comparison === 'ditch') references.push(0.125, 2.25, 4, 9.5)
+  if (name === 'water-impact') references.push(0.2, 0.9, 2.3)
   if (name === 'valley') references.push(2, 12)
   if (name === 'drying') references.push(60, 61, 90, 100, 115)
   if (name === 'river-bend') references.push(2, 4.6, 6.5)
@@ -86,6 +92,8 @@ export function createReplay(name: SceneName, reducedFlash = false, training = f
         zoom: view.zoom * (1 - 0.32 * lift),
       }
     }
+    if (comparison === 'ditch' || name === 'water-impact')
+      return { ...view, yaw: view.yaw + 0.94, elevation: view.elevation + 0.06, zoom: view.zoom * 0.82 }
     if (name === 'low-pass')
       return { ...view, yaw: view.yaw + 0.42, elevation: view.elevation + 0.095, zoom: view.zoom * 0.81 }
     if (comparison === 'pond' || name === 'river-bend')

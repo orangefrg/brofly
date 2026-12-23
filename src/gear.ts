@@ -11,6 +11,12 @@ export const wheelPoints = [
   [1.55, -1.35, 0.4],
   [0, -1.35, -2],
 ] as const
+// Shared with the folding rig and the water-entry sweep.
+export const gearHinges = wheelPoints.map(([x]) => ({
+  pivotX: x * 0.907,
+  top: x ? -0.256 : -0.439,
+  fold: x ? -Math.sign(x) * 1.74 : -1.72,
+}))
 export const travel = 0.16
 export const wheelRadius = (nose: boolean) => (nose ? 0.195 : 0.252)
 // Allow 15 mm of tire compliance at the stop, then fail the leg.
@@ -215,7 +221,7 @@ export class LandingGear {
       const arm = this.arm.set(x, y, z)
       const point = w.point.copy(arm).applyQuaternion(orientation).add(position)
       const base = solidAt(point.x, point.z)
-      if (base < WATER || point.y > base + maxRelief) {
+      if (point.y > base + maxRelief) {
         w.coast(input.brake, dt)
         continue
       }
@@ -259,7 +265,7 @@ export class LandingGear {
       forward.crossVectors(n, right)
       const along = v.dot(forward),
         side = v.dot(right)
-      w.waterMm = sim.film.depthAt(point.x, point.z)
+      w.waterMm = base < WATER ? 0 : sim.film.depthAt(point.x, point.z)
       w.tire(along, side, input.brake, dt)
       this.skid = Math.max(this.skid, w.skid)
       const force = this.reaction

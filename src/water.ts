@@ -2,6 +2,7 @@ import { Vector3 } from 'three'
 import { clamp, ease } from './flight.ts'
 import type { FlightSim } from './simulation.ts'
 import { bank, bedAt, bridgeZ, crossing, fade, pond, river, rng, WATER } from './terrain.ts'
+import { WaterGrid } from './water-grid.ts'
 
 const { sin, cos, sqrt, abs, floor, PI } = Math
 const inPond = (x: number, z: number) => (x - pond.x) ** 2 + (z - pond.z) ** 2 <= pond.radius ** 2
@@ -173,6 +174,7 @@ export function waterSample(): WaterSample {
 }
 
 export class Water {
+  readonly grid = new WaterGrid(flowAt)
   private flight?: FlightSim
   private readonly wind = new Vector3()
   private readonly air = new Vector3()
@@ -182,6 +184,7 @@ export class Water {
   private groups: ReturnType<typeof groupAt>[] = []
 
   reset(sim: FlightSim) {
+    this.grid.reset()
     this.flight = sim
     this.wind.copy(sim.wind)
     this.rain = sim.weather.rain
@@ -189,6 +192,7 @@ export class Water {
 
   step(sim: FlightSim, dt: number) {
     if (this.flight !== sim) this.reset(sim)
+    this.grid.step(dt, sim.position)
     this.wind.lerp(sim.wind, -Math.expm1(-dt / 1.8))
     this.rain += (sim.weather.rain - this.rain) * -Math.expm1(-dt / 0.35)
   }
@@ -280,6 +284,10 @@ export class Water {
         height += edge * strength * (0.008 * sin(phase) - 0.012)
         if (velocity) velocity.y -= edge * strength * 0.096 * cos(phase)
       }
+    }
+    if (this.grid.active) {
+      height += edge * this.grid.sample(x, z, velocity && this.air.set(0, 0, 0))
+      if (velocity) velocity.addScaledVector(this.air, edge)
     }
     return WATER + height
   }

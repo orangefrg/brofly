@@ -7,10 +7,11 @@ import { densityAt, seaLevel, temperatureAt } from './atmosphere.ts'
 import type { Axis } from './pilot.ts'
 import { Weather } from './weather.ts'
 import { Wake } from './wake.ts'
+import { Hydrodynamics } from './hydrodynamics.ts'
 import { Water } from './water.ts'
 import { GroundFilm } from './film.ts'
 import { DT } from './timestep.ts'
-import { groundAt, runway, isWater, obstacleAt, terrainAt, WATER } from './terrain.ts'
+import { bedAt, groundAt, isWater, runway, obstacleAt, solidAt, WATER } from './terrain.ts'
 export { DT, groundAt, runway }
 
 // SI units. The runway points north (-Z), east is +X, up is +Y.
@@ -33,7 +34,7 @@ function trimmed(axis: Axis, input: number, trim: number) {
   return input + trimRange[axis] * trim * (1 - Math.abs(input))
 }
 export const glideHeight = (z: number) => Math.max(0, (z + 165) * 0.0524)
-const move = (a: number, b: number, rate: number, dt = DT) => a + clamp(b - a, -rate * dt, rate * dt)
+const move = (a: number, b: number, rate: number, dt: number) => a + clamp(b - a, -rate * dt, rate * dt)
 
 export type Outcome =
   | 'Arrived'
@@ -42,6 +43,7 @@ export type Outcome =
   | 'Returned'
   | 'Gear failure'
   | 'Belly landing'
+  | 'Ditching'
   | 'Crash'
   | 'Outside valley'
 type Damage = 'Gear failure' | 'Belly landing'
@@ -119,6 +121,26 @@ export class FlightSim {
   readonly weather = new Weather()
   readonly wake = new Wake()
   readonly water = new Water()
+  readonly hydro = new Hydrodynamics()
+  private waterTicks = 0
+  private waterRemainder = 0
+  get waterTime() {
+    return this.time + this.waterTicks * DT
+  }
+  get settling() {
+    return !!this.end && this.hydro.contacts.length > 0 && this.waterTicks < 2 / DT
+  }
+  // The terminal report and aircraft stay at the impact tick. Only the
+  // disturbed water and the spray clock continue, for at most two seconds.
+  advanceWater(elapsed: number) {
+    if (!this.settling) return
+    this.waterRemainder += elapsed
+    while (this.settling && this.waterRemainder + 1e-10 >= DT) {
+      this.waterRemainder -= DT
+      this.waterTicks++
+      this.water.grid.step(DT)
+    }
+  }
   readonly film = new GroundFilm()
   readonly localWind = new Vector3(0, 0, 1.5)
   assists = true
@@ -176,7 +198,7 @@ export class FlightSim {
     return Math.hypot(this.position.x, this.position.z)
   }
   get running() {
-    return !this.damage && this.fuel > 0
+    return !this.damage && !this.hydro.immersed && this.fuel > 0
   }
   get wheels() {
     return !this.damage && this.surfaces.gear >= 0.999
@@ -241,6 +263,15 @@ export class FlightSim {
     this.water.reset(this)
   }
 
+  // Start over the lower river crossing just as the throttle closes.
+  static riverApproach(fuelFraction = 1) {
+    const sim = new FlightSim(true, fuelFraction)
+    sim.position.set(0, WATER + 1.35 + 6, 1100)
+    sim.ias = sim.airspeed * Math.sqrt(sim.density / seaLevel) * KT
+    sim.input.throttle = 0
+    return sim
+  }
+
   parkAt(x: number, z: number) {
     const { y, pitch, bank } = this.gearState.park(this.mass * gravity, x, z)
     this.position.set(x, y, z)
@@ -284,8 +315,9 @@ export class FlightSim {
     // internal friction stop a parked, unpowered engine in light wind.
     const friction = !running && this.grounded && Math.abs(forward) < 3 ? 6 : 0
     const acceleration = (this.driveTorque - load - friction) / shaftInertia
-    s.rpm = this.damage ? 0 : clamp(s.rpm + (dt * acceleration) / rpmToRad, 0, 2950)
-    this.thrust = thrustAt(ratio, (s.rpm / staticRpm) ** 2, advance)
+    s.rpm =
+      this.damage || this.hydro.immersed ? 0 : clamp(s.rpm + (dt * acceleration) / rpmToRad, 0, 2950)
+    this.thrust = this.hydro.immersed ? 0 : thrustAt(ratio, (s.rpm / staticRpm) ** 2, advance)
     this.powerKW = (this.driveTorque * s.rpm * rpmToRad) / 1000
     // Automatic mixture. Tune idle plus specific consumption (kg/kWh)
     // for ~24 kg/h cruise and richer operation at high throttle.
@@ -297,7 +329,7 @@ export class FlightSim {
   // Surface deflection is the pilot's command. Trim is a limited bias,
   // frozen during a pull. Near separation all leveling and coordination
   // disappear. Neither a stall nor a spin flag ever drives the attitude.
-  private controls(thrust: number) {
+  private controls(thrust: number, dt: number) {
     const s = this.surfaces,
       i = this.input
     const trim = this.trim
@@ -348,16 +380,16 @@ export class FlightSim {
       if (correcting && availability > 0.8 && !this.warning)
         this.pitchTrim = clamp(
           this.pitchTrim +
-            DT * trimAuthority * clamp(1.55 * error - 0.33 * this.pitchRate, -trimRate, trimRate),
+            dt * trimAuthority * clamp(1.55 * error - 0.33 * this.pitchRate, -trimRate, trimRate),
           -0.23,
           0.42,
         )
-      if (this.grounded) this.pitchTrim = move(this.pitchTrim, 0.058, 0.15)
+      if (this.grounded) this.pitchTrim = move(this.pitchTrim, 0.058, 0.15, dt)
       // Rate-limit the assist alone. The stick always gets full authority.
       const target =
         this.pitchTrim +
         (correcting ? clamp(2.4 * error - 0.36 * this.pitchRate, -0.24, 0.24) * help * trimAuthority : 0)
-      this.autoElevator = correcting ? move(this.autoElevator, target, assistRate) : target
+      this.autoElevator = correcting ? move(this.autoElevator, target, assistRate, dt) : target
       pitchBias = this.autoElevator * uprightBlend * (1 - Math.abs(i.pitch))
       // Capture the pilot’s last heading only after roll-out. No waypoint,
       // ground track or wind correction enters this loop.
@@ -390,7 +422,7 @@ export class FlightSim {
           availability > 0.8
         )
           this.lateralTrim = clamp(
-            this.lateralTrim + DT * (0.14 * bankError - 0.18 * this.rollRate),
+            this.lateralTrim + dt * (0.14 * bankError - 0.18 * this.rollRate),
             -0.045,
             0.045,
           )
@@ -422,28 +454,33 @@ export class FlightSim {
         }
       }
     }
-    s.elevator = move(s.elevator, clamp(trimmed('pitch', i.pitch, trim.pitch) + pitchBias, -1, 1), 2.3)
-    s.aileron = move(s.aileron, clamp(trimmed('roll', i.roll, trim.roll) + rollBias, -1, 1), 3.8)
-    s.rudder = move(s.rudder, clamp(trimmed('yaw', i.yaw, trim.yaw) + yawBias, -1, 1), 3.6)
+    s.elevator = move(
+      s.elevator,
+      clamp(trimmed('pitch', i.pitch, trim.pitch) + pitchBias, -1, 1),
+      2.3,
+      dt,
+    )
+    s.aileron = move(s.aileron, clamp(trimmed('roll', i.roll, trim.roll) + rollBias, -1, 1), 3.8, dt)
+    s.rudder = move(s.rudder, clamp(trimmed('yaw', i.yaw, trim.yaw) + yawBias, -1, 1), 3.6, dt)
     // The nosewheel follows the pedals. Rudder trim only offsets the surface.
-    s.steering = move(s.steering, i.yaw, 3.6)
+    s.steering = move(s.steering, i.yaw, 3.6, dt)
   }
 
-  private integrateBody() {
+  private integrateBody(dt: number) {
     const { x, y, z } = this.omega
     const { x: Ix, y: Iy, z: Iz } = this.inertia
     const M = this.totalMoment.addVectors(this.aero.moment, this.gearState.moment)
     // Euler's angular momentum equation in principal body axes.
     this.omega.set(
-      x + (DT * (M.x + (Iy - Iz) * y * z)) / Ix,
-      y + (DT * (M.y + (Iz - Ix) * z * x)) / Iy,
-      z + (DT * (M.z + (Ix - Iy) * x * y)) / Iz,
+      x + (dt * (M.x + (Iy - Iz) * y * z)) / Ix,
+      y + (dt * (M.y + (Iz - Ix) * z * x)) / Iy,
+      z + (dt * (M.z + (Ix - Iy) * x * y)) / Iz,
     )
-    this.gearState.hold(this, DT)
+    this.gearState.hold(this, dt)
     this.previous.copy(this.orientation)
     const speed = this.omega.length()
     if (speed > 1e-10) {
-      this.turn.setFromAxisAngle(this.offset.copy(this.omega).multiplyScalar(1 / speed), speed * DT)
+      this.turn.setFromAxisAngle(this.offset.copy(this.omega).multiplyScalar(1 / speed), speed * dt)
       this.orientation.multiply(this.turn).normalize()
     }
     this.angles.setFromQuaternion(this.orientation)
@@ -468,13 +505,29 @@ export class FlightSim {
     }
   }
 
-  step() {
+  // Live and recorded flights always use DT. The half-step is for convergence checks.
+  step(dt = DT) {
     if (this.end) return
     // Pick up launch settings made after construction, including recorded
     // winds. The renderer never advances or rebuilds these histories.
     if (this.time === 0) this.water.reset(this)
-    this.time += DT
-    this.actuate(DT)
+    this.hydro.startTick()
+    // A steep descent can bury several centimetres of the bow in one
+    // tick. Resolve that short pressure pulse at up to 1/480 s, retaining
+    // the original control, capture and presentation clock.
+    const { x, y, z } = this.position
+    if (this.velocity.y < -6 && y < WATER + 7 && isWater(x, z)) {
+      const endTime = this.time + dt
+      const steps = Math.ceil(dt * 480)
+      for (let i = 0; i < steps && !this.end; i++) this.integrate(dt / steps, i, steps)
+      this.time = endTime
+    } else this.integrate(dt)
+  }
+
+  private integrate(dt: number, index = 0, steps = 1) {
+    this.hydro.begin(this, dt)
+    this.time += dt
+    this.actuate(dt)
     const v = this.velocity,
       p = this.position
     this.weather.sample(p.x, p.y, p.z, this.time, this.wind, this.localWind)
@@ -485,9 +538,9 @@ export class FlightSim {
     this.ias = V * Math.sqrt(density / seaLevel) * KT
     this.alpha = Math.atan2(-this.local.y, forward)
     this.beta = Math.atan2(this.local.x, Math.hypot(this.local.y, forward))
-    this.updateEngine(density / seaLevel, forward, DT)
-    this.controls(this.thrust)
-    this.aero.evaluate(this, this.inverse, this.local, density, this.thrust, DT)
+    this.updateEngine(density / seaLevel, forward, dt)
+    this.controls(this.thrust, dt)
+    this.aero.evaluate(this, this.inverse, this.local, density, this.thrust, dt)
     this.stall = !this.grounded && this.aero.stalledArea >= 0.13
     if (this.stall) this.lastStall = this.time
     this.warning = !this.grounded && (this.stall || this.aero.margin < 0.043)
@@ -500,7 +553,7 @@ export class FlightSim {
     const direction = Math.sign(this.verticalTurn)
     if (this.spinDirection !== direction || this.grounded) this.spinDuration = 0
     this.spinDirection = direction
-    this.spinDuration = clamp(this.spinDuration + (rotating ? DT : -3 * DT), 0, 0.7)
+    this.spinDuration = clamp(this.spinDuration + (rotating ? dt : -3 * dt), 0, 0.7)
     this.spinning = this.spinDuration > 0.36
     this.shear =
       this.weather.mode === 'microburst' &&
@@ -508,14 +561,20 @@ export class FlightSim {
         Math.hypot(this.localWind.x - this.wind.x, this.localWind.z - this.wind.z) > 3.6)
     const force = this.force.copy(this.aero.force).applyQuaternion(this.orientation)
     force.y -= this.mass * gravity
-    this.film.step(this, DT)
-    this.gearState.evaluate(this, DT)
-    v.addScaledVector(force.add(this.gearState.force), DT / this.mass)
-    this.integrateBody()
-    p.addScaledVector(v, DT)
+    this.film.step(this, dt)
+    this.gearState.evaluate(this, dt)
+    v.addScaledVector(force.add(this.gearState.force), dt / this.mass)
+    this.integrateBody(dt)
+    p.addScaledVector(v, dt)
     this.wake.step(this)
-    this.water.step(this, DT)
-    this.groundContact()
+    this.water.step(this, dt)
+    const outcome = this.hydro.resolve(this, dt, index, steps)
+    if (this.hydro.immersed) {
+      this.surfaces.rpm = 0
+      this.engineThrottle = this.driveTorque = this.powerKW = this.flow = this.thrust = 0
+    }
+    if (outcome) this.end = outcome
+    else this.groundContact(dt)
     if (!this.end && (Math.abs(p.x) > 4500 || p.z < -4000 || p.z > 24000))
       this.end = {
         title: 'Outside valley',
@@ -523,7 +582,7 @@ export class FlightSim {
       }
   }
 
-  private groundContact() {
+  private groundContact(dt: number) {
     const p = this.position,
       v = this.velocity
     const height = this.height
@@ -556,14 +615,9 @@ export class FlightSim {
         }
         return
       }
-      // A crest can touch the tire before it crosses the mean water level.
-      // Only a probe on land can produce a runway touchdown.
-      if (py < WATER + 1 && isWater(px, pz)) {
-        if (py > this.water.heightAt(px, pz, this.time)) continue
-        this.end = { title: 'Crash', detail: 'Water impact. Stay above the water until the threshold.' }
-        return
-      }
-      const base = groundAt(px, pz)
+      // A water surface supplies no ground support. Shallow water
+      // can still let a tire or the hull reach the solid bed.
+      const base = solidAt(px, pz)
       if (py > base + maxRelief) continue
       const penetration = (kind === 'wheel' ? wheelHeightAt(px, pz, base) : base) - py
       if (penetration < 0) continue
@@ -571,11 +625,11 @@ export class FlightSim {
       // A second leg can strike hard while the first already carries load.
       if (kind === 'wheel' && wasGrounded && this.gearState.wheels[i].contact) continue
       // Point velocity includes rotation and the local terrain gradient.
-      this.oldPoint.set(x, y, z).applyQuaternion(this.previous).add(p).addScaledVector(v, -DT)
+      this.oldPoint.set(x, y, z).applyQuaternion(this.previous).add(p).addScaledVector(v, -dt)
       // The thin visual asphalt overlay is not a vertical step in terrain.
-      const track = kind === 'wheel' ? wheelHeightAt : terrainAt
+      const track = kind === 'wheel' ? wheelHeightAt : bedAt
       const before = this.oldPoint.y - track(this.oldPoint.x, this.oldPoint.z)
-      const normalSpeed = Math.max(0, (before + track(px, pz) - py) / DT)
+      const normalSpeed = Math.max(0, (before + track(px, pz) - py) / dt)
       if (struck && kind === 'wheel' && normalSpeed <= sink) continue
       struck = true
       sink = normalSpeed
@@ -626,8 +680,8 @@ export class FlightSim {
     const paved = runway(p.x, p.z)
     if (!this.wheels && hit !== 'wheel') {
       const support = clamp(920 * depth - 47 * v.y, 0, 120)
-      v.y += support * DT
-      const scale = Math.max(0, 1 - (4.3 * DT) / Math.max(0.001, Math.hypot(v.x, v.z)))
+      v.y += support * dt
+      const scale = Math.max(0, 1 - (4.3 * dt) / Math.max(0.001, Math.hypot(v.x, v.z)))
       v.x *= scale
       v.z *= scale
       this.omega.set(-this.pitch * 8, 0, this.bank * 8)
@@ -640,7 +694,9 @@ export class FlightSim {
     if (this.airborne && magnitude < 0.7 && Math.abs(v.y) < 0.3) {
       v.set(0, 0, 0)
       this.gearState.stop()
-      if (this.damage)
+      if (this.hydro.contacts.length)
+        this.end = { title: 'Ditching', detail: 'The aircraft came to rest in shallow water.' }
+      else if (this.damage)
         this.end = {
           title: this.damage,
           detail:

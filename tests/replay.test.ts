@@ -201,7 +201,7 @@ test('replays retain reduced flashes across renderer changes and record the sett
   }
 })
 
-test('a measured skim restarts after warmup, runs in real time and exports the impact', async (t) => {
+test('a measured skim restarts after warmup and exports the climb after contact', async (t) => {
   display50Hz(t)
   const { world, frames } = captureWorld()
   const replay = createReplay('skim')
@@ -217,7 +217,9 @@ test('a measured skim restarts after warmup, runs in real time and exports the i
   const expected = createCapture('skim')
   expected.advanceTo(expected.duration)
   assert.deepEqual(result.capture, expected.snapshot())
-  assert.equal(measured.at(-1)!.tick, result.capture.tick)
+  assert.equal(measured.at(-1)!.tick, Math.floor((replay.duration - 1 / 50) / DT))
+  assert.equal(result.capture.tick, replay.duration / DT)
+  assert.ok(result.capture.waterImpulseNs[1] > 0 && result.capture.heightM > 2)
   assert.deepEqual(
     breakdown(result).map((p) => [p.phase, p.frames]),
     [['skim', result.stats.frames]],

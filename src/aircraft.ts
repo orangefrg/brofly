@@ -1,8 +1,8 @@
 import * as THREE from 'three/webgpu'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
-import { dripPoints, exhaustPoints, wingtipPoints } from './airframe-points.ts'
+import { dripPoints, exhaustPoints, stations, wingtipPoints } from './airframe-points.ts'
 import { panelAngle, panelSpan, rudderTravel } from './control-surfaces.ts'
-import { travel as stroke, wheelPoints, wheelRadius } from './gear.ts'
+import { gearHinges, travel as stroke, wheelPoints, wheelRadius } from './gear.ts'
 
 // Piston tourer. Local origin near the CG, meters, +Y up, -Z forward.
 type Point = [x: number, y: number, z: number, u?: number, v?: number]
@@ -170,25 +170,6 @@ function surface(
   return geo
 }
 
-// Longitudinal stations [z, half beam, crown, keel]. Interpolate tangent slopes
-// for a continuous highlight from the cowling over the cabin and down the spine.
-const stations = [
-  [-2.8, 0.33, 0.33, -0.32],
-  [-2.69, 0.457, 0.407, -0.415],
-  [-2.41, 0.51, 0.43, -0.506],
-  [-1.6, 0.601, 0.49, -0.57],
-  [-1.39, 0.625, 0.547, -0.586],
-  [-0.76, 0.666, 0.932, -0.602],
-  [-0.48, 0.679, 1.013, -0.606],
-  [0.29, 0.675, 1.002, -0.592],
-  [0.79, 0.635, 0.93, -0.543],
-  [1.61, 0.497, 0.637, -0.404],
-  [2.39, 0.354, 0.441, -0.24],
-  [3.58, 0.2, 0.333, 0.002],
-  [4.37, 0.121, 0.292, 0.093],
-  [4.61, 0.048, 0.256, 0.158],
-  [4.67, 0.008, 0.215, 0.2],
-]
 function section(z: number, a: number, side: number, offset = 0): Point {
   let index = 1
   while (index < stations.length - 1 && z > stations[index][0]) index++
@@ -584,8 +565,7 @@ export function createAircraft(playable = false) {
     const main = side !== 0
     const radius = wheelRadius(!main)
     const y = bottom + radius
-    const top = main ? -0.256 : -0.439
-    const pivotX = x * 0.907
+    const { top, pivotX, fold } = gearHinges[index]
     const column = x - side * 0.118
     const sleeve = y + (main ? 0.39 : 0.48)
     const fork = main ? 0.12 : 0.245
@@ -640,9 +620,9 @@ export function createAircraft(playable = false) {
       const travel = THREE.MathUtils.clamp(wheel?.compression ?? 0, 0, stroke)
       leg.morphTargetInfluences![0] = travel / stroke
       // Main wheels fold inboard. The nose folds aft and steers about the axle centerline.
-      if (main) leg.rotation.z = -side * (1 - controls.gear) * 1.74
+      if (main) leg.rotation.z = (1 - controls.gear) * fold
       else {
-        leg.rotation.x = -(1 - controls.gear) * 1.72
+        leg.rotation.x = (1 - controls.gear) * fold
         leg.rotation.y =
           -(wheel?.steering ?? controls.steering * 0.39) * smoothstep(controls.gear, 0.85, 1)
       }

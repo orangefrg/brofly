@@ -1,5 +1,6 @@
 import { DEG, glideHeight, type FlightSim } from './simulation.ts'
 import { clamp } from './flight.ts'
+import { isWater } from './terrain.ts'
 
 type Action =
   | 'Full power'
@@ -73,6 +74,16 @@ export function guide(sim: FlightSim, fast: boolean): Cue {
   const { delta, altitude, approach, error } = navigation(sim)
   const pitchAssisted = sim.assists && !sim.trim.pitch
   const warp = sim.canSkip ? (fast ? '1× time' : '4× time') : undefined
+  if (sim.hydro.immersed) return ['Engine out', 'Water entered the engine', undefined, true]
+  if (sim.hydro.contacts.length) {
+    const skimming = sim.hydro.contacts.every((c) => c.part === 'wheel')
+    return [
+      'Water contact',
+      skimming ? 'Wheels skimming' : 'Airframe in water',
+      skimming && sim.running && i.throttle < 0.92 ? 'Go around' : undefined,
+      true,
+    ]
+  }
   if (sim.damage) return [sim.damage, 'Sliding to a stop', undefined, true]
   if (grounded && sim.gearState.aquaplaning) {
     if (sim.touchdown) {
@@ -116,6 +127,8 @@ export function guide(sim: FlightSim, fast: boolean): Cue {
       true,
     ]
   if (sim.fuel <= 0) return ['Engine out', 'Glide to open ground', undefined, true]
+  if (airborne && h < 8 && isWater(p.x, p.z))
+    return ['Over water', 'Climb clear', i.throttle < 0.92 ? 'Go around' : undefined, true]
   if (Math.abs(p.x) > 3650 || p.z > 23000 || p.z < -3000)
     return ['Map edge', 'Turn back into the valley', undefined, true]
   if (sim.spinPractice && !grounded) {

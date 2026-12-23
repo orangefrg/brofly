@@ -2,7 +2,7 @@ import { Euler, Vector3 } from 'three'
 import { seaLevel } from './atmosphere.ts'
 import { FlightMotion } from './flight-motion.ts'
 import { wheelPoints } from './gear.ts'
-import { DT, FlightSim, KT } from './simulation.ts'
+import { DEG, DT, FlightSim, KT } from './simulation.ts'
 import { bridgeX, bridgeZ, pond, WATER } from './terrain.ts'
 import { defaultSky, type SkySettings } from './weather.ts'
 import type { WaterSample } from './water.ts'
@@ -17,6 +17,9 @@ export const captureNames = [
   'wet-takeoff',
   'low-pass',
   'skim',
+  'ditch-up',
+  'ditch-down',
+  'water-impact',
   'river-bend',
   'pond-calm',
   'pond-wind',
@@ -47,6 +50,9 @@ export const captureTimes: Record<CaptureName, number> = {
   'wet-takeoff': 15,
   'low-pass': 8,
   skim: 586 * DT, // Last airborne tick before the right main reaches the river.
+  'ditch-up': 0.7,
+  'ditch-down': 0.7,
+  'water-impact': 0.55,
   'river-bend': 3.3,
   'pond-calm': 2,
   'pond-wind': 2,
@@ -86,6 +92,7 @@ type Recording = {
   headwind?: number
   cruise?: [number, number, number]
   parked?: [number, number]
+  entry?: { gear: number; sink: number; pitch: number; clearance: number }
 }
 
 // Fly the same final in every rain setting. Start crabbed into the wind,
@@ -128,6 +135,16 @@ function pondPass(crosswind = 0, rain = 0): Recording {
     crosswind,
     headwind: 0,
     schedule: [{ tick: 0, input: { throttle: 0.48 } }],
+  }
+}
+// Match speed, incidence, flap position and the approach to the pond.
+// Adjust the initial height for the exposed wheels so contact times agree.
+function ditch(gear: number): Recording {
+  return {
+    duration: 12,
+    rain: 0,
+    entry: { gear, sink: 1.5, pitch: 8, clearance: 0.06 },
+    schedule: [{ tick: 0, input: { throttle: 0 } }],
   }
 }
 function nightLanding(rain: number): Recording {
@@ -284,13 +301,22 @@ const recordings: Record<CaptureName, Recording> = {
       { tick: 900, input: { throttle: 0.9 } },
     ],
   },
+  'ditch-up': ditch(0),
+  'ditch-down': ditch(1),
+  'water-impact': {
+    ...ditch(0),
+    duration: 3,
+    entry: { gear: 0, sink: 12, pitch: 0, clearance: 3 },
+  },
   skim: {
-    duration: 5,
+    duration: 7,
     rain: 0,
     schedule: [
       { tick: 0, input: { throttle: 0.43 } },
       { tick: 184, input: { throttle: 0 } },
       { tick: 480, input: { pitch: 0.192, roll: 0.05 } },
+      { tick: 600, input: { throttle: 1, pitch: 0.32, roll: 0 } },
+      { tick: 756, input: { pitch: 0 } },
     ],
   },
 }
@@ -308,15 +334,20 @@ function surfaceData(water: WaterSample | null) {
 }
 
 export function createCapture(name: CaptureName, reducedFlash = false) {
-  const { duration, rain, schedule, crosswind, cruise, parked, headwind, fuelKg } = recordings[name]
+  const { duration, rain, schedule, crosswind, cruise, parked, headwind, fuelKg, entry } =
+    recordings[name]
   const sky = { ...defaultSky, ...recordings[name].sky, reducedFlash }
   function spawn() {
     // Use the same gear-up trim as the start of the high-altitude recording.
-    const sim = new FlightSim(
-      (!cruise && !parked && crosswind !== undefined) || name === 'skim',
-      fuelKg === undefined ? 1 : fuelKg / 120,
-      name === 'stall' || name === 'stall-humid' || !!cruise,
-    )
+    const fuel = fuelKg === undefined ? 1 : fuelKg / 120
+    const sim =
+      name === 'skim'
+        ? FlightSim.riverApproach(fuel)
+        : new FlightSim(
+            (!cruise && !parked && crosswind !== undefined) || !!entry,
+            fuel,
+            name === 'stall' || name === 'stall-humid' || !!cruise,
+          )
     if (parked) {
       const [x, z] = parked
       sim.parkAt(x, z)
@@ -328,6 +359,18 @@ export function createCapture(name: CaptureName, reducedFlash = false) {
         sim.airspeed = sim.localWind.length()
         sim.ias = sim.airspeed * Math.sqrt(sim.density / seaLevel) * KT
       }
+    } else if (entry) {
+      sim.assists = false
+      sim.engineThrottle = sim.surfaces.elevator = 0
+      sim.surfaces.gear = sim.input.gear = entry.gear
+      sim.wind.setScalar(0)
+      sim.localWind.copy(sim.wind)
+      sim.position.set(pond.x, WATER + (entry.gear ? 1.35 : 0.6) + entry.clearance, pond.z + 60)
+      sim.velocity.set(0, -entry.sink, -56 / KT)
+      sim.pitch = entry.pitch / DEG
+      sim.orientation.setFromEuler(new Euler(sim.pitch, 0, 0, 'YXZ'))
+      sim.airspeed = sim.velocity.length()
+      sim.ias = sim.airspeed * Math.sqrt(sim.density / seaLevel) * KT
     } else if (cruise) {
       sim.spinPractice = false
       sim.position.set(...cruise)
@@ -346,11 +389,6 @@ export function createCapture(name: CaptureName, reducedFlash = false) {
       sim.airspeed = sim.velocity.distanceTo(sim.wind)
       sim.ias = sim.airspeed * Math.sqrt(sim.density / seaLevel) * KT
     }
-    if (name === 'skim') {
-      // Start six metres above the lower crossing in the approach configuration.
-      sim.position.set(0, WATER + 1.35 + 6, 1100)
-      sim.ias = sim.airspeed * Math.sqrt(sim.density / seaLevel) * KT
-    }
     sim.weather.configure(sky)
     sim.weather.rain = rain
     sim.water.reset(sim)
@@ -360,6 +398,7 @@ export function createCapture(name: CaptureName, reducedFlash = false) {
 
   let sim = spawn()
   let tick = 0
+  let playhead = 0
   let next = 1
   const conditions = {
     stepSeconds: DT,
@@ -382,9 +421,9 @@ export function createCapture(name: CaptureName, reducedFlash = false) {
   function advanceTo(t: number, onStep?: (sim: FlightSim) => void) {
     // Absolute time avoids accumulating display cadence and seek rounding errors.
     const target = Math.floor(Math.max(0, Math.min(duration, t)) / DT + 1e-8)
-    if (target < tick) {
+    if (target < playhead) {
       sim = spawn()
-      tick = 0
+      tick = playhead = 0
       next = 1
     }
     while (tick < target && !sim.end) {
@@ -397,6 +436,10 @@ export function createCapture(name: CaptureName, reducedFlash = false) {
       tick++
       onStep?.(sim)
     }
+    // Only the wake and splash advance beyond a terminal impact. Seeking
+    // back within this interval also needs to reconstruct the grid.
+    if (sim.settling) sim.advanceWater((target - Math.max(tick, playhead)) * DT)
+    playhead = target
   }
 
   function snapshot() {
@@ -482,7 +525,21 @@ export function createCapture(name: CaptureName, reducedFlash = false) {
           water: surfaceData(water),
         }
       }),
-      waterImpulseNs: null, // Unavailable until the water force model is integrated.
+      waterTime: sim.waterTime,
+      waterImpulseNs: sim.hydro.impulse.toArray(),
+      waterReactionNs: sim.water.grid.impulse.toArray(),
+      waterForceN: sim.hydro.force.toArray(),
+      waterMomentNm: sim.hydro.moment.toArray(),
+      displacedM3: sim.hydro.volume,
+      engineImmersed: sim.hydro.immersed,
+      waterContacts: sim.hydro.contacts.map((c) => ({
+        part: c.part,
+        wheel: c.wheel < 0 ? null : c.wheel,
+        entryFraction: c.entry,
+        pointM: c.point.toArray(),
+        relativeMps: c.velocity.toArray(),
+        impulseNs: c.impulse.toArray(),
+      })),
       touchdown: sim.touchdown && { ...sim.touchdown },
       rolloutM: sim.gearState.rolloutDistance,
       outcome: sim.end && { ...sim.end },
