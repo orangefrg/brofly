@@ -1,5 +1,50 @@
 # Pine Bend · Graphics baselines
 
+## Stage 7
+
+### Water contact and recovery
+
+**The right main touches at tick 587 and the aircraft flies clear.** The new river recording keeps the original entry and adds two seconds for recovery. Both mains are wet at 5.1 s, with zero suspension load. In the pond recordings, lowering the gear more than halves the run and roughly quadruples peak deceleration. See [how to inspect the water](README.md#inspect-the-water) for the replay controls and units.
+
+The skim is more sensitive to step size than the pond entries. At 120 and 240 Hz the right main entered first at 4.892 s. Upward impulse fell from 416 to 398 N·s at the finer step. The two aircraft positions at 7 s differed by about 4 cm.
+
+| WebGPU · High | Time | Frame | State | What to compare |
+|---|---:|---|---|---|
+| River skim | 5.10 s | [PNG](baselines/stage7/skim.png) | [JSON](baselines/stage7/skim.json) | Two wheel plumes and no runway touchdown |
+| Pond · gear up | 0.70 s | [PNG](baselines/stage7/ditch-up.png) | [JSON](baselines/stage7/ditch-up.json) | The belly carries the load and the engine runs |
+| Pond · gear down | 0.70 s | [PNG](baselines/stage7/ditch-down.png) | [JSON](baselines/stage7/ditch-down.json) | The wheels and nose are in the water and the engine has stopped |
+| Pond · severe impact | 0.55 s | [PNG](baselines/stage7/water-impact.png) | [JSON](baselines/stage7/water-impact.json) | The splash has advanced 0.30 s beyond the crash at tick 30 |
+
+### Matched pond entries
+
+The [paired test](tests/hydrodynamics.test.ts) starts the 1,050 kg N62PB at 56 kt horizontal speed, 1.5 m/s descent and 8° nose up in still air over calm water. Both runs use full flaps (30°), neutral stick, idle throttle and manual controls. Starting the centre of gravity 0.66 m above the pond with gear up and 1.41 m with gear down brings first contact to tick 2 in both 120 Hz runs.
+
+| Gear | Step rate | Time from start to ditching | Forward run | Minimum pitch | Peak deceleration |
+|---|---:|---:|---:|---:|---:|
+| Up | 120 Hz | 8.958 s | 117.89 m | −2.11° | 0.558 g |
+| Up | 240 Hz | 8.946 s | 117.38 m | −2.07° | 0.546 g |
+| Down | 120 Hz | 3.908 s | 49.49 m | −18.80° | 2.294 g |
+| Down | 240 Hz | 3.908 s | 49.62 m | −18.78° | 2.263 g |
+
+Run is the forward distance from the first wet tick to the ditching outcome. Both flights ended when all wet sections were moving below 3 m/s relative to the water. Peak deceleration measures the largest one-step loss of forward speed at the centre of gravity along the initial track. Halving the step changed run by at most 0.51 m and minimum pitch by at most 0.04°. The separate 12 m/s descent crashed at 0.250 s at both rates. Steep entries use internal steps of at most 1/480 s. Reproduce with `node --experimental-strip-types --test tests/hydrodynamics.test.ts`.
+
+For a trend check against the [NACA model investigations](https://ntrs.nasa.gov/citations/19930092335), the undamaged Northrop C-125 model entered calm water at 56 kt and 8° with full flaps (55°). With gear removed it pitched up and ran smoothly for 458 ft (139.6 m full scale). With fixed gear it dipped less than 15°, decelerated more sharply and ran 169 ft (51.5 m), peaking at 2 g. See [Fisher and Windham, Table I](https://ntrs.nasa.gov/api/citations/20050030016/downloads/20050030016.pdf#page=8).
+
+The N62PB reproduces the shorter, harder gear-down run. Its nose dips even with the gear up, the gear-down dive is deeper and both runs are shorter. The aircraft differ in size, wing placement and flaps. The [NACA cockpit instrument](https://ntrs.nasa.gov/api/citations/20050030016/downloads/20050030016.pdf#page=4) had an estimated reading accuracy of ±0.5 g. These comparisons establish broad trends only. The game approximates entry pressure, breaking waves and sealed volumes, with no structural breakup or flooding. Aircraft-specific loads remain unverified.
+
+### Gear-up ditching on both renderers
+
+**All four passes met the 30 FPS target and exported identical flight data.** The production build ran in the Codex in-app browser on Mac at 1280 × 720 CSS pixels, 2× display scale and 2150 × 1209 rendered pixels. Each pass included the complete 12 s recording after about 4 s of warmup. The final seconds include the settling wake and frozen report.
+
+| Export | Order | Renderer | Average FPS | Lowest 5 s FPS | p95 / p99 interval | Mean CPU submission | Hitches over 100 ms |
+|---|---:|---|---:|---:|---:|---:|---:|
+| [High](baselines/ditch-up-high-v7.json.gz) | 1 | WebGPU | 108.94 | 93.8 | 16.7 / 17.6 ms | 4.55 ms | 0 |
+| High | 2 | WebGL 2 | 66.58 | 58.2 | 17.6 / 25.0 ms | 6.01 ms | 0 |
+| [High reversed](baselines/ditch-up-high-reverse-v7.json.gz) | 1 | WebGL 2 | 66.51 | 58.2 | 17.6 / 25.1 ms | 6.05 ms | 0 |
+| High reversed | 2 | WebGPU | 110.92 | 98.4 | 16.6 / 16.7 ms | 4.64 ms | 0 |
+
+Recompute with `npm run report -- baselines/ditch-up-high*-v7.json.gz`. These short desktop runs leave sustained performance and physical phones untested.
+
 ## Stage 6
 
 ### Wet takeoff and gear cycle
@@ -58,7 +103,7 @@ With WebGPU first, Balanced recorded frame intervals of 441 and 174.9 ms and Hig
 
 ### Water and wheel contact
 
-Use the [water replays](README.md#inspect-the-water) to revisit these frames. The [contact test](tests/water-mesh.test.ts) measured a peak difference of **1.071 mm** between the rendered triangles and sampled water height at 129 wheel positions. The target is 20 mm. In the skim, the right main clears the moving surface by 0.684 mm at tick 586 and crosses it on tick 587. Water contact still ends the flight. The suspension receives no load from the free surface.
+Use the [water replays](README.md#inspect-the-water) to revisit these frames. The [contact test](tests/water-mesh.test.ts) measured a peak difference of **1.071 mm** between the rendered triangles and sampled water height at 129 wheel positions. The target is 20 mm. In the skim, the right main clears the moving surface by 0.684 mm at tick 586 and crosses it on tick 587. At Stage 5, water contact ended the flight. The suspension receives no load from the free surface.
 
 | High view | Time | Frame | Flight state |
 |---|---:|---|---|
@@ -229,7 +274,7 @@ These are unmodified PNG exports at Balanced, 1366 × 769, with camera and fligh
 | Scripted touchdown | [78 s](baselines/stage1/scripted-78.png) | [Pose](baselines/stage1/scripted-78.json) |
 | Scripted rollout | [80.5 s](baselines/stage1/scripted-80.5.png) | [Pose](baselines/stage1/scripted-80.5.json) |
 
-Both renderer exports agree on all flight fields at tick 586 and at the final tick. Right main clearance changes from +1.74 mm to −2.06 mm on tick 587. The left main and nose remain above the river. This triggers the existing water-impact crash. Water impulse is unavailable until Stage 7. Both images show a horizontal seam across the foreground water, a useful check for the Stage 5 river material.
+Both renderer exports agree on all flight fields at tick 586 and at the final tick. Right main clearance changes from +1.74 mm to −2.06 mm on tick 587. The left main and nose remain above the river. This triggered a crash in the original build, which recorded no water impulses. Both images show a horizontal seam across the foreground water, a useful check for the Stage 5 river material.
 
 Auto was checked separately in the game with WebGPU and forced WebGL 2. Switching to Low during a practice approach preserved the flight. Portrait and landscape checks used resized desktop viewports. Physical phone qualification remains open.
 
